@@ -6,7 +6,15 @@ import logging
 import math
 
 from kali_ux.features.snap_assist.diagrams import make_snap_diagram
+from kali_ux.features.snap_assist.layouts import (
+    SNAP_TEMPLATES,
+    SnapTemplate,
+    SnapZone,
+    complementary_zones,
+    zone_geometry,
+)
 from kali_ux.features.snap_assist.service import COMPLEMENTARY_PRESETS, PRESETS, SnapService
+from kali_ux.features.snap_assist.watcher import SnapEdgeWatcher
 from kali_ux.features.window_switcher.engine.helpers import WindowPropertyHelpers
 from kali_ux.features.window_switcher.engine.theme import ThemeManager
 from kali_ux.features.window_switcher.engine.thumbs import capture_thumbnail
@@ -289,7 +297,7 @@ class SnapAssistOverlay:
 
 
 class SnapLayoutPicker:
-    """Compact Windows 11-style floating grid to choose a snap zone visually."""
+    """Windows 11-style floating multi-pane Snap Layouts flyout."""
 
     def __init__(self, Gtk, Gdk, config, on_choose, *, on_close=None):
         self.Gtk = Gtk
@@ -318,26 +326,43 @@ class SnapLayoutPicker:
 
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         frame.get_style_context().add_class("frame")
-        title = Gtk.Label(label="Snap Layout")
+        title = Gtk.Label(label="Snap Layouts")
         title.set_halign(Gtk.Align.START)
         title.get_style_context().add_class("heading")
         frame.pack_start(title, False, False, 0)
 
-        grid = Gtk.Grid(column_spacing=10, row_spacing=10)
-        for idx, preset in enumerate(PRESETS):
-            btn = Gtk.Button()
-            btn.get_style_context().add_class("task-card")
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            box.pack_start(make_snap_diagram(Gtk, preset, width=54, height=36), False, False, 0)
-            lbl = Gtk.Label(label=preset.replace("-", " ").title())
-            lbl.get_style_context().add_class("task-title")
-            box.pack_start(lbl, False, False, 0)
-            btn.add(box)
-            btn.connect("clicked", lambda _b, p=preset: self._pick(p))
-            grid.attach(btn, idx % 4, idx // 4, 1, 1)
+        grid = Gtk.Grid(column_spacing=14, row_spacing=14)
+        tpl_w, tpl_h = 168, 102
+        gap = 4
+        for idx, template in enumerate(SNAP_TEMPLATES):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("card")
+            fixed = Gtk.Fixed()
+            fixed.set_size_request(tpl_w, tpl_h)
+            for zone in template.zones:
+                zx = round(zone.fx * tpl_w) + gap // 2
+                zy = round(zone.fy * tpl_h) + gap // 2
+                zw = max(18, round(zone.fw * tpl_w) - gap)
+                zh = max(18, round(zone.fh * tpl_h) - gap)
+                pane = Gtk.Button()
+                pane.set_size_request(zw, zh)
+                pane.set_tooltip_text(f"{template.name}: {zone.label}")
+                pane.get_style_context().add_class("task-card")
+                pane.connect(
+                    "clicked",
+                    lambda _b, t=template, z=zone: self._pick(t, z),
+                )
+                fixed.put(pane, zx, zy)
+            card.pack_start(fixed, False, False, 0)
+            lbl = Gtk.Label(label=template.name)
+            lbl.get_style_context().add_class("subheading")
+            card.pack_start(lbl, False, False, 0)
+            grid.attach(card, idx % 3, idx // 3, 1, 1)
         frame.pack_start(grid, True, True, 0)
 
-        footer = Gtk.Label(label="Choose a zone to snap the active window  ·  Esc to cancel")
+        footer = Gtk.Label(
+            label="Click any pane to snap the active window  ·  Esc to cancel"
+        )
         footer.set_halign(Gtk.Align.END)
         footer.get_style_context().add_class("footer")
         frame.pack_start(footer, False, False, 0)
@@ -351,9 +376,9 @@ class SnapLayoutPicker:
         self.window.show_all()
         self.window.present()
 
-    def _pick(self, preset: str) -> None:
+    def _pick(self, template: SnapTemplate, zone: SnapZone) -> None:
         self.window.hide()
-        self.on_choose(preset)
+        self.on_choose(template, zone)
 
     def _on_key(self, _window, event) -> bool:
         if event.keyval == self.Gdk.KEY_Escape:
@@ -447,17 +472,159 @@ def run_snap_command(preset: str | None = None, *, assist: bool = True) -> int:
         return 0
 
     if preset is None:
-        chosen = {"preset": None}
+        chosen: dict[str, object] = {"template": None, "zone": None}
 
-        def _chosen(p: str) -> None:
-            chosen["preset"] = p
+        def _chosen(template: SnapTemplate, zone: SnapZone) -> None:
+            chosen["template"] = template
+            chosen["zone"] = zone
             Gtk.main_quit()
 
         picker = SnapLayoutPicker(Gtk, Gdk, cfg, _chosen, on_close=Gtk.main_quit)
         picker.show()
         Gtk.main()
-        if chosen["preset"] is None:
+        zone = chosen["zone"]
+        template = chosen["template"]
+        if zone is None or template is None:
             return 0
-        return _snap_and_assist(chosen["preset"])
+        geom = zone_geometry(zone, work_area)
+        if geom is None:
+            return 1
+        target_xid = int(active.get_xid()) if active is not None else None
+        if target_xid is not None:
+            snap.window_service.unmaximize(hex(target_xid))
+            ok = snap.window_service.set_geometry(hex(target_xid), *geom)
+        else:
+            ok = snap.window_service.snap_active(*geom)
+        if not ok:
+            print("Snap failed. Check that wmctrl is installed and an active X11 window exists.")
+            return 1
+        if not assist or screen is None:
+            return 0
+        rem = complementary_zones(template, zone)
+        if not rem:
+            return 0
+        active_ws = screen.get_active_workspace()
+        candidates = [
+            win
+            for win in (screen.get_windows() or [])
+            if not win.is_skip_tasklist()
+            and win.get_window_type() in (Wnck.WindowType.NORMAL, Wnck.WindowType.DIALOG)
+            and int(win.get_xid()) != target_xid
+            and (active_ws is None or win.is_on_workspace(active_ws))
+        ]
+        if not candidates:
+            return 0
+        next_zone = rem[0]
+        next_geom = zone_geometry(next_zone, work_area)
+        if next_geom is None:
+            return 0
+
+        def _on_pick_zone(xid: int, _tp: str, _wa: tuple[int, int, int, int]) -> None:
+            snap.window_service.unmaximize(hex(xid))
+            snap.window_service.set_geometry(hex(xid), *next_geom)
+            screen.force_update()
+            live = next(
+                (w for w in (screen.get_windows() or []) if int(w.get_xid()) == xid), None
+            )
+            if live is not None:
+                activate_window(live, Gdk)
+
+        overlay = SnapAssistOverlay(
+            Gtk,
+            Gdk,
+            cfg,
+            _on_pick_zone,
+            on_close=Gtk.main_quit,
+            thumbnails_enabled=bool(cfg.thumbnails),
+        )
+        # Position directly inside the complementary template zone
+        zx, zy, zw, zh = next_geom
+        overlay._rebuild_cards(candidates, zw)
+        overlay.subheading.set_text(f"Choose a window for {next_zone.label}")
+        overlay.window.set_default_size(max(260, zw - 32), max(220, zh - 32))
+        overlay.window.resize(max(260, zw - 32), max(220, zh - 32))
+        overlay.window.move(zx + 16, zy + 16)
+        overlay.window.show_all()
+        overlay.window.present()
+        Gtk.main()
+        return 0
 
     return _snap_and_assist(preset)
+
+
+def run_snap_watcher() -> int:
+    """Watch for xfwm4 edge-tiles on the active window and open Snap Assist."""
+    import os
+    import signal
+
+    from kali_ux.features.window_switcher.engine.activator import activate_window
+    from kali_ux.features.window_switcher.engine.config import load_config
+    from kali_ux.features.window_switcher.engine.helpers import LayoutEngine
+    from kali_ux.platform.gtk import load_gtk3
+
+    if not os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        print("Snap Assist watcher requires an active X11 session.")
+        return 1
+
+    Gdk, GLib, Gtk, _Pango, Wnck = load_gtk3()
+    cfg = load_config()
+    screen = Wnck.Screen.get_default()
+    if screen is None:
+        print("Could not connect to the X11 window manager.")
+        return 1
+    snap = SnapService()
+
+    def _on_tile(xid: int, preset: str, work_area: tuple[int, int, int, int]) -> None:
+        screen.force_update()
+        active_ws = screen.get_active_workspace()
+        candidates = [
+            win
+            for win in (screen.get_windows() or [])
+            if not win.is_skip_tasklist()
+            and win.get_window_type() in (Wnck.WindowType.NORMAL, Wnck.WindowType.DIALOG)
+            and int(win.get_xid()) != xid
+            and (active_ws is None or win.is_on_workspace(active_ws))
+        ]
+        if not candidates:
+            return
+
+        def _on_pick(picked_xid: int, target_preset: str, wa: tuple[int, int, int, int]) -> None:
+            watcher.suppress_next()
+            snap.snap_window(hex(picked_xid), target_preset, wa[2], wa[3], wa[0], wa[1])
+            screen.force_update()
+            live = next(
+                (w for w in (screen.get_windows() or []) if int(w.get_xid()) == picked_xid),
+                None,
+            )
+            if live is not None:
+                activate_window(live, Gdk)
+
+        overlay = SnapAssistOverlay(
+            Gtk, Gdk, cfg, _on_pick, thumbnails_enabled=bool(cfg.thumbnails)
+        )
+        overlay.show(preset, candidates, work_area)
+
+    watcher = SnapEdgeWatcher(_on_tile)
+
+    def _poll() -> bool:
+        screen.force_update()
+        active = screen.get_active_window()
+        if active is not None and not active.is_skip_tasklist():
+            monitor = LayoutEngine.pick_monitor(Gdk, cfg)
+            rect = (
+                monitor.get_workarea()
+                if hasattr(monitor, "get_workarea")
+                else monitor.get_geometry()
+            )
+            gx, gy, gw, gh = active.get_geometry()
+            watcher.observe(
+                int(active.get_xid()), (gx, gy, gw, gh), (rect.x, rect.y, rect.width, rect.height)
+            )
+        return True
+
+    GLib.timeout_add(350, _poll)
+    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
+    print("Snap Assist edge-tile watcher running (Ctrl+C to stop)...")
+    Gtk.main()
+    return 0

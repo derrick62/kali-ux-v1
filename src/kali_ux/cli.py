@@ -33,6 +33,11 @@ def build_parser():
         action="store_true",
         help="Snap without opening the floating Snap Assist picker",
     )
+    snap.add_argument(
+        "--watch",
+        action="store_true",
+        help="Watch for xfwm4 edge-tiles and open Snap Assist automatically",
+    )
     swipe = sub.add_parser("swipeswitch", help="Start or check the SwipeSwitch X11/GTK3 interface")
     swipe.add_argument("--check", action="store_true", help="Check X11, GTK and touchpad access")
     swipe.add_argument("--debug", action="store_true", help="Enable diagnostic logging")
@@ -75,8 +80,10 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_launcher_popup()
     if a.command == "snap":
-        from kali_ux.features.snap_assist.overlay import run_snap_command
+        from kali_ux.features.snap_assist.overlay import run_snap_command, run_snap_watcher
 
+        if a.watch:
+            return run_snap_watcher()
         return run_snap_command(a.preset, assist=not a.no_assist)
     if a.command == "gui":
         from kali_ux.ui.app import main as run_gui

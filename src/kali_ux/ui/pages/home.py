@@ -50,3 +50,26 @@ def home(app):
         if feature_key:
             app._bind_feature_control(feature_key, card)
         grid.attach(card, i % 2, i // 2, 1, 1)
+
+    checklist = app.controller.onboarding_checklist()
+    pending = [item for item in checklist if not item.completed]
+    setup_card = app._card(
+        page,
+        "Setup checklist" if pending else "Desktop ready",
+        "Complete these steps to unlock all features:"
+        if pending
+        else "Your X11/XFCE environment is ready. Enable features on the Features tab.",
+    )
+    for item in checklist:
+        mark = "✓" if item.completed else "○"
+        text = f"{mark} {item.title}" + ("" if item.completed else f" — {item.hint}")
+        lbl = app.Gtk.Label(label=text)
+        lbl.set_line_wrap(True)
+        lbl.set_halign(app.Gtk.Align.START)
+        if item.completed:
+            lbl.get_style_context().add_class("muted")
+        setup_card.pack_start(lbl, False, False, 0)
+    actions = app.Gtk.Box(spacing=8)
+    app._button(actions, "Manage features", lambda: app.show_page("features"))
+    app._button(actions, "Open Diagnostics", lambda: app.show_page("diagnostics"))
+    setup_card.pack_start(actions, False, False, 0)

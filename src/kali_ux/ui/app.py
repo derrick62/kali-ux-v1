@@ -86,6 +86,8 @@ class KaliUXWindow:
             FocusLifecycleHandler(self.focus, owner_name="control_center"),
         )
         self._focus_timer_id = None
+        self._focus_countdown_id = None
+        self._focus_end_monotonic = None
         src_root = str(Path(__file__).resolve().parents[2])
         child_env = os.environ.copy()
         existing_pp = child_env.get("PYTHONPATH", "")
@@ -305,6 +307,27 @@ class KaliUXWindow:
             return
         for child in self.feature_rows.get_children():
             self.feature_rows.remove(child)
+        feature_pages = {
+            "window_switcher": "gestures",
+            "window_overview": "windows",
+            "snap_assist": "windows",
+            "window_peek": "windows",
+            "clipboard_history": "clipboard",
+            "launcher": "applications",
+            "quick_panel": "productivity",
+            "focus_tools": "productivity",
+            "layout_memory": "productivity",
+        }
+        status_labels = {
+            "running": "Active",
+            "enabled": "Ready",
+            "available": "Off",
+            "unavailable": "Needs setup",
+            "enabled · unavailable": "Needs setup",
+            "unhealthy": "Needs attention",
+            "running · unhealthy": "Needs attention",
+            "planned": "Planned",
+        }
         for feature in self.model.rows():
             card = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=12)
             card.get_style_context().add_class("panel")
@@ -316,10 +339,8 @@ class KaliUXWindow:
             description.set_line_wrap(True)
             description.set_halign(self.Gtk.Align.START)
             description.get_style_context().add_class("muted")
-            status_text = (
-                f"Implementation: {feature['implementation'].title()} · "
-                f"Availability: {feature['state']}"
-            )
+            friendly = status_labels.get(feature["state"], feature["state"])
+            status_text = f"Status: {friendly}"
             if feature["missing_requirements"]:
                 status_text += " · Missing: " + ", ".join(feature["missing_requirements"])
             status = self.Gtk.Label(label=status_text)
@@ -340,6 +361,12 @@ class KaliUXWindow:
             )
             card.pack_start(details, True, True, 0)
             card.pack_end(toggle, False, False, 0)
+            target_page = feature_pages.get(feature["key"])
+            if target_page and feature["enabled"] and feature["available"]:
+                configure = self.Gtk.Button(label="Configure")
+                configure.set_valign(self.Gtk.Align.CENTER)
+                configure.connect("clicked", lambda _b, p=target_page: self.show_page(p))
+                card.pack_end(configure, False, False, 0)
             self.feature_rows.pack_start(card, False, False, 0)
         self.feature_rows.show_all()
 
@@ -466,6 +493,7 @@ class KaliUXWindow:
             "<Super>Right": "kali-ux snap right",
             "<Super>Up": "kali-ux snap top",
             "<Super>Down": "kali-ux snap bottom",
+            "<Super>z": "kali-ux snap",
         }
         existing = self.controller.shortcuts.xfce_bindings()
         conflicts = [
@@ -652,22 +680,32 @@ class KaliUXWindow:
             label.set_max_width_chars(72)
             details.pack_start(label, False, False, 0)
             timestamp = datetime.fromtimestamp(clip.captured_at).strftime("%H:%M:%S")
-            time_label = self.Gtk.Label(label=timestamp)
+            badge = f"{timestamp} · Pinned" if clip.pinned else timestamp
+            time_label = self.Gtk.Label(label=badge)
             time_label.set_halign(self.Gtk.Align.START)
             time_label.get_style_context().add_class("muted")
             details.pack_start(time_label, False, False, 0)
+            pin_button = self.Gtk.Button(label="Unpin" if clip.pinned else "Pin")
+            pin_button.connect(
+                "clicked",
+                lambda _b, d=clip.digest, p=not clip.pinned: (
+                    self.clipboard.pin(d, p),
+                    self.render_clipboard(),
+                ),
+            )
             copy_button = self.Gtk.Button(label="Copy")
             copy_button.connect(
                 "clicked", lambda _button, value=clip.text: self.copy_clipboard(value)
             )
             content.pack_start(details, True, True, 0)
             content.pack_end(copy_button, False, False, 0)
+            content.pack_end(pin_button, False, False, 0)
             row.add(content)
             self.clip_list.add(row)
         self.clip_list.show_all()
 
-    def clear_clipboard(self):
-        self.clipboard.clear()
+    def clear_clipboard(self, *, keep_pinned: bool = False):
+        self.clipboard.clear(keep_pinned=keep_pinned)
         self.render_clipboard()
         self.notify("Clipboard history cleared.")
 
@@ -793,6 +831,33 @@ class KaliUXWindow:
         if self._focus_timer_id is not None:
             self.GLib.source_remove(self._focus_timer_id)
             self._focus_timer_id = None
+        if getattr(self, "_focus_countdown_id", None) is not None:
+            self.GLib.source_remove(self._focus_countdown_id)
+            self._focus_countdown_id = None
+        self._focus_end_monotonic = None
+        self._update_focus_status_label()
+
+    def _update_focus_status_label(self):
+        label = getattr(self, "focus_status_label", None)
+        if label is None:
+            return
+        if not self.focus.active:
+            label.set_text("Status: Notifications active")
+            return
+        if self._focus_end_monotonic is not None:
+            remaining = max(0, int(self._focus_end_monotonic - time.monotonic()))
+            mins, secs = divmod(remaining, 60)
+            label.set_text(f"Status: Do-Not-Disturb active ({mins:02d}:{secs:02d} remaining)")
+        else:
+            label.set_text("Status: Do-Not-Disturb active")
+
+    def _tick_focus_countdown(self):
+        if not self.focus.active or self._focus_end_monotonic is None:
+            self._focus_countdown_id = None
+            self._update_focus_status_label()
+            return self.GLib.SOURCE_REMOVE
+        self._update_focus_status_label()
+        return True
 
     def start_focus_session(self):
         self._cancel_focus_timer()
@@ -807,14 +872,24 @@ class KaliUXWindow:
             )
             return
         minutes = self.focus_duration.get_value_as_int()
+        self._focus_end_monotonic = time.monotonic() + minutes * 60
         self._focus_timer_id = self.GLib.timeout_add_seconds(
             minutes * 60, self._finish_focus_session
         )
+        self._focus_countdown_id = self.GLib.timeout_add_seconds(
+            1, self._tick_focus_countdown
+        )
+        self._update_focus_status_label()
         self.notify(f"Focus mode enabled for {minutes} minutes.")
 
     def _finish_focus_session(self):
         self._focus_timer_id = None
+        if getattr(self, "_focus_countdown_id", None) is not None:
+            self.GLib.source_remove(self._focus_countdown_id)
+            self._focus_countdown_id = None
+        self._focus_end_monotonic = None
         restored = self.focus.disable()
+        self._update_focus_status_label()
         if self.window.get_visible():
             self.notify(
                 "Focus session complete. Notifications restored."
@@ -860,13 +935,39 @@ class KaliUXWindow:
         elif names:
             self.layout_combo.set_active(0)
 
-    def restore_layout(self):
-        name = self.layout_combo.get_active_text()
+        cards_box = getattr(self, "layout_cards_box", None)
+        if cards_box is None:
+            return
+        for child in cards_box.get_children():
+            cards_box.remove(child)
+        data = self.layouts._read()
+        for name in names:
+            entry = data.get(name)
+            win_list = entry.get("windows", []) if isinstance(entry, dict) else entry
+            count = len(win_list) if isinstance(win_list, list) else 0
+            card = self.Gtk.Box(spacing=8)
+            card.get_style_context().add_class("panel")
+            lbl = self.Gtk.Label(label=f"{name} ({count} window{'s' if count != 1 else ''})")
+            lbl.set_halign(self.Gtk.Align.START)
+            card.pack_start(lbl, True, True, 0)
+            restore_btn = self.Gtk.Button(label="Restore")
+            restore_btn.connect("clicked", lambda _b, n=name: self.restore_layout(n))
+            delete_btn = self.Gtk.Button(label="Delete")
+            delete_btn.connect("clicked", lambda _b, n=name: self.delete_layout(n))
+            self._bind_feature_control("layout_memory", restore_btn)
+            self._bind_feature_control("layout_memory", delete_btn)
+            card.pack_end(delete_btn, False, False, 0)
+            card.pack_end(restore_btn, False, False, 0)
+            cards_box.pack_start(card, False, False, 0)
+        cards_box.show_all()
+
+    def restore_layout(self, target_name=None):
+        name = target_name or self.layout_combo.get_active_text()
         count = self.layouts.restore(name) if name else 0
         self.notify(f"Requested geometry restoration for {count} matching window(s).")
 
-    def delete_layout(self):
-        name = self.layout_combo.get_active_text()
+    def delete_layout(self, target_name=None):
+        name = target_name or self.layout_combo.get_active_text()
         deleted = self.layouts.delete(name) if name else False
         self.refresh_layouts()
         self.notify("Layout deleted." if deleted else "Select a saved layout to delete.")

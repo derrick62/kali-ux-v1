@@ -26,6 +26,10 @@ def productivity(app):
     app._bind_feature_control(
         "focus_tools", app._button(row, "Restore notifications", app.disable_focus)
     )
+    app.focus_status_label = app.Gtk.Label(label="Status: Notifications active")
+    app.focus_status_label.set_halign(app.Gtk.Align.START)
+    app.focus_status_label.get_style_context().add_class("muted")
+    page.pack_start(app.focus_status_label, False, False, 0)
     app._card(
         page,
         "Quick Settings",
@@ -90,4 +94,6 @@ def productivity(app):
     app._bind_feature_control("layout_memory", app.layout_combo)
     app._bind_feature_control("layout_memory", app.layout_name)
     page.pack_start(app.layout_combo, False, False, 0)
+    app.layout_cards_box = app.Gtk.Box(orientation=app.Gtk.Orientation.VERTICAL, spacing=6)
+    page.pack_start(app.layout_cards_box, False, False, 0)
     app.refresh_layouts()

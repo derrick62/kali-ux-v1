@@ -49,3 +49,17 @@ def test_cli_snap_subcommand_parses_and_dispatches(monkeypatch):
     )
     assert cli_main(["snap", "right", "--no-assist"]) == 0
     assert called == [("right", False)]
+
+    # Omitting preset opens SnapLayoutPicker
+    args_none = build_parser().parse_args(["snap"])
+    assert args_none.preset is None
+    assert cli_main(["snap"]) == 0
+    assert called[-1] == (None, True)
+
+    launcher_called = []
+    monkeypatch.setattr(
+        "kali_ux.features.launcher.popup.run_launcher_popup",
+        lambda: launcher_called.append(True) or 0,
+    )
+    assert cli_main(["launcher"]) == 0
+    assert launcher_called == [True]
