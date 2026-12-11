@@ -421,7 +421,8 @@ class SnapLayoutPicker:
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_title("Kali UX Snap Layouts")
-        self.window.set_name("swipeswitch-task-view")
+        self.window.set_name("kali-ux-popup")
+        self.window.set_app_paintable(True)
         if flyout_mode:
             from kali_ux.features.snap_assist.hover_watcher import configure_flyout_window
 

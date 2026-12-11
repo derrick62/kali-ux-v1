@@ -25,19 +25,24 @@ class QuickPanelPopup:
         focus: FocusMode | None = None,
         *,
         on_close=None,
+        on_focus_toggle=None,
     ):
         self.Gtk = Gtk
         self.Gdk = Gdk
         self.service = service or QuickPanelService()
         self.focus = focus or FocusMode()
+        if not self.focus.active:
+            self.focus.sync_from_recovery()
         self.on_close = on_close
+        self.on_focus_toggle = on_focus_toggle
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_title("Kali UX Quick Panel")
-        self.window.set_name("swipeswitch-task-view")
+        self.window.set_name("kali-ux-popup")
         self.window.set_decorated(False)
         self.window.set_keep_above(True)
         self.window.set_skip_taskbar_hint(True)
+        self.window.set_app_paintable(True)
         self.window.set_default_size(360, -1)
 
         screen = Gdk.Screen.get_default()
@@ -85,7 +90,13 @@ class QuickPanelPopup:
         self.bt_btn.connect("toggled", self._on_bt_toggled)
         toggles.attach(self.bt_btn, 0, 1, 1, 1)
 
-        self.dnd_btn = Gtk.ToggleButton(label="Focus Mode")
+        rem_sec = self.focus.remaining_seconds()
+        focus_label = (
+            f"Focus: On ({max(1, rem_sec // 60)}m)"
+            if self.focus.active and rem_sec is not None
+            else ("Focus: On" if self.focus.active else "Focus Mode")
+        )
+        self.dnd_btn = Gtk.ToggleButton(label=focus_label)
         self.dnd_btn.set_active(self.focus.active)
         self.dnd_btn.connect("toggled", self._on_dnd_toggled)
         toggles.attach(self.dnd_btn, 1, 1, 1, 1)
@@ -106,15 +117,16 @@ class QuickPanelPopup:
         toggles.attach(self.power_btn, 1, 2, 1, 1)
         frame.pack_start(toggles, False, False, 0)
 
+        self._vol_timer_id: int | None = None
+        self._br_timer_id: int | None = None
+
         if st.volume_percent is not None:
             vol_box = Gtk.Box(spacing=8)
             vol_box.pack_start(Gtk.Label(label="Volume"), False, False, 0)
             vol_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
             vol_scale.set_value(st.volume_percent)
             vol_scale.set_draw_value(True)
-            vol_scale.connect(
-                "value-changed", lambda s: self.service.set_volume(int(s.get_value()))
-            )
+            vol_scale.connect("value-changed", self._on_volume_changed)
             vol_box.pack_start(vol_scale, True, True, 0)
             frame.pack_start(vol_box, False, False, 0)
 
@@ -124,9 +136,7 @@ class QuickPanelPopup:
             br_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 5)
             br_scale.set_value(st.brightness_percent)
             br_scale.set_draw_value(True)
-            br_scale.connect(
-                "value-changed", lambda s: self.service.set_brightness(int(s.get_value()))
-            )
+            br_scale.connect("value-changed", self._on_brightness_changed)
             br_box.pack_start(br_scale, True, True, 0)
             frame.pack_start(br_box, False, False, 0)
 
@@ -156,6 +166,34 @@ class QuickPanelPopup:
         ph = max(220, nat_r.height)
         self.window.move(rect.x + rect.width - pw - 16, rect.y + rect.height - ph - 16)
 
+    def _on_volume_changed(self, scale) -> None:
+        from gi.repository import GLib
+
+        if self._vol_timer_id is not None:
+            GLib.source_remove(self._vol_timer_id)
+        val = int(scale.get_value())
+
+        def _apply():
+            self._vol_timer_id = None
+            self.service.set_volume(val)
+            return False
+
+        self._vol_timer_id = GLib.timeout_add(90, _apply)
+
+    def _on_brightness_changed(self, scale) -> None:
+        from gi.repository import GLib
+
+        if self._br_timer_id is not None:
+            GLib.source_remove(self._br_timer_id)
+        val = int(scale.get_value())
+
+        def _apply():
+            self._br_timer_id = None
+            self.service.set_brightness(val)
+            return False
+
+        self._br_timer_id = GLib.timeout_add(90, _apply)
+
     def _on_mute_toggled(self, btn) -> None:
         self.service.toggle_mute()
         btn.set_label("Muted" if btn.get_active() else "Audio")
@@ -171,7 +209,12 @@ class QuickPanelPopup:
         btn.set_label("Bluetooth: On" if active else "Bluetooth: Off")
 
     def _on_dnd_toggled(self, btn) -> None:
-        if btn.get_active():
+        want = btn.get_active()
+        if self.on_focus_toggle is not None:
+            self.on_focus_toggle(want)
+            btn.set_label("Focus: On" if self.focus.active else "Focus Mode")
+            return
+        if want:
             self.focus.enable(duration_minutes=25)
             btn.set_label("Focus: On (25m)")
         else:

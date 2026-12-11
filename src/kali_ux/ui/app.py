@@ -439,6 +439,14 @@ class KaliUXWindow:
         return 0, 0, screen.get_width(), screen.get_height()
 
     def snap_active(self, preset):
+        target_combo = getattr(self, "snap_target_combo", None)
+        target_xids = getattr(self, "_snap_target_xids", [])
+        if target_combo is not None:
+            idx = target_combo.get_active()
+            if 0 <= idx < len(target_xids) and target_xids[idx] is not None:
+                xid_hex, title = target_xids[idx]
+                self.snap_target_window(xid_hex, preset, title)
+                return
         x, y, w, h = self._screen()
         ok = self.snap.snap_active(preset, w, h, x, y)
         if ok:
@@ -612,7 +620,18 @@ class KaliUXWindow:
     def refresh_windows(self):
         for child in self.window_list.get_children():
             self.window_list.remove(child)
-        for win in self._window_objects():
+        windows = self._window_objects()
+        target_combo = getattr(self, "snap_target_combo", None)
+        self._snap_target_xids = []
+        if target_combo is not None:
+            target_combo.remove_all()
+        own_title = self.window.get_title() if hasattr(self, "window") else ""
+        for win in windows:
+            name = win.get_name() or "Untitled"
+            xid_hex = hex(int(win.get_xid()))
+            if target_combo is not None and name != own_title:
+                target_combo.append_text(f"{name[:48]} ({xid_hex})")
+                self._snap_target_xids.append((xid_hex, name))
             row = self.Gtk.ListBoxRow()
             box = self.Gtk.Box(spacing=10)
             box.set_border_width(6)
@@ -647,6 +666,11 @@ class KaliUXWindow:
             row.add(box)
             self.window_list.add(row)
         self.window_list.show_all()
+        if target_combo is not None:
+            if not self._snap_target_xids:
+                target_combo.append_text("Active window")
+                self._snap_target_xids.append(None)
+            target_combo.set_active(0)
 
     def _activate_live_xid(self, xid):
         screen = self.Wnck.Screen.get_default()
@@ -855,6 +879,13 @@ class KaliUXWindow:
     def _on_destroy(self, *_args):
         self._cancel_focus_timer()
         self._stop_swipeswitch_on_exit()
+        qp = getattr(self, "_quick_panel_popup", None)
+        if qp is not None:
+            try:
+                qp.window.destroy()
+            except Exception:
+                pass
+            self._quick_panel_popup = None
         if self.focus.active and not self.focus.disable():
             import logging
 
@@ -1011,13 +1042,33 @@ class KaliUXWindow:
     def open_quick_panel(self):
         from kali_ux.features.quick_panel.popup import QuickPanelPopup
 
+        prev = getattr(self, "_quick_panel_popup", None)
+        if prev is not None:
+            try:
+                prev.window.destroy()
+            except Exception:
+                pass
+            self._quick_panel_popup = None
+
+        def _cleanup():
+            p = getattr(self, "_quick_panel_popup", None)
+            if p is not None:
+                self._quick_panel_popup = None
+                try:
+                    p.window.destroy()
+                except Exception:
+                    pass
+
         popup = QuickPanelPopup(
             self.Gtk,
             self.Gdk,
             self.swipeswitch_config,
             service=self.quick_panel,
             focus=self.focus,
+            on_close=_cleanup,
+            on_focus_toggle=lambda on: self.start_focus_session() if on else self.disable_focus(),
         )
+        self._quick_panel_popup = popup
         popup.show()
 
     def refresh_quick_status(self):

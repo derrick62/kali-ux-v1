@@ -31,10 +31,11 @@ class ClipboardPopup:
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_title("Kali UX Clipboard")
-        self.window.set_name("swipeswitch-task-view")
+        self.window.set_name("kali-ux-popup")
         self.window.set_decorated(False)
         self.window.set_keep_above(True)
         self.window.set_skip_taskbar_hint(True)
+        self.window.set_app_paintable(True)
         self.window.set_default_size(500, 400)
         self.window.set_position(Gtk.WindowPosition.CENTER)
 
@@ -95,9 +96,13 @@ class ClipboardPopup:
             self.listbox.remove(child)
         self._items = self.history.search(self.entry.get_text())[:30]
         if not self._items:
+            empty_row = self.Gtk.ListBoxRow()
+            empty_row.set_selectable(False)
+            empty_row.set_activatable(False)
             empty = self.Gtk.Label(label="No clipboard entries yet.")
             empty.get_style_context().add_class("subheading")
-            self.listbox.add(empty)
+            empty_row.add(empty)
+            self.listbox.add(empty_row)
         for clip in self._items:
             row = self.Gtk.ListBoxRow()
             box = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -141,11 +146,16 @@ class ClipboardPopup:
             cb = self.Gtk.Clipboard.get(self.Gdk.SELECTION_CLIPBOARD)
             cb.set_text(self._items[idx].text, -1)
             cb.store()
+            while self.Gtk.events_pending():
+                self.Gtk.main_iteration()
             self.hide()
 
     def _on_key(self, _w, event) -> bool:
         if event.keyval == self.Gdk.KEY_Escape:
             self.hide()
+            return True
+        if event.keyval in (self.Gdk.KEY_Return, self.Gdk.KEY_KP_Enter) and self._items:
+            self._copy_selected()
             return True
         if event.keyval in (self.Gdk.KEY_Down, self.Gdk.KEY_Up) and self._items:
             cur = self.listbox.get_selected_row()

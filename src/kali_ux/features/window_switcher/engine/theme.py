@@ -19,7 +19,14 @@ window#swipeswitch-overlay,
 window#swipeswitch-task-view {
   background-color: rgba(5, 8, 14, 0.52);
 }
-.frame {
+window#kali-ux-popup,
+window#snap-assist-overlay {
+  background-color: transparent;
+}
+window#swipeswitch-overlay .frame,
+window#swipeswitch-task-view .frame,
+window#kali-ux-popup .frame,
+window#snap-assist-overlay .frame {
   background-color: rgba(24, 30, 42, 0.94);
   border: 1px solid rgba(255,255,255,0.16);
   border-radius: 24px;
@@ -119,7 +126,14 @@ window#swipeswitch-overlay,
 window#swipeswitch-task-view {
   background-color: rgba(18, 25, 36, 0.38);
 }
-.frame {
+window#kali-ux-popup,
+window#snap-assist-overlay {
+  background-color: transparent;
+}
+window#swipeswitch-overlay .frame,
+window#swipeswitch-task-view .frame,
+window#kali-ux-popup .frame,
+window#snap-assist-overlay .frame {
   background-color: rgba(247,249,253,0.96);
   border: 1px solid rgba(35,48,68,0.18);
   border-radius: 24px; padding: 24px;

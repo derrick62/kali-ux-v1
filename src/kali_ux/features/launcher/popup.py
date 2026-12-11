@@ -22,10 +22,11 @@ class LauncherPopup:
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_title("Kali UX Launcher")
-        self.window.set_name("swipeswitch-task-view")
+        self.window.set_name("kali-ux-popup")
         self.window.set_decorated(False)
         self.window.set_keep_above(True)
         self.window.set_skip_taskbar_hint(True)
+        self.window.set_app_paintable(True)
         self.window.set_default_size(560, 400)
         self.window.set_position(Gtk.WindowPosition.CENTER)
 

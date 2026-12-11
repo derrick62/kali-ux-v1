@@ -82,6 +82,36 @@ class FocusMode:
     def has_pending_recovery(self) -> bool:
         return not self.active and self._load_recovery() is not None
 
+    def sync_from_recovery(self) -> bool:
+        """Sync in-memory active state if a Focus session is already running."""
+        if self.active:
+            return True
+        if not self.recovery_path.exists():
+            return False
+        try:
+            data = json.loads(self.recovery_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        current = run_command(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"])
+        if not current.available or current.returncode != 0:
+            return False
+        if current.stdout.strip().lower() not in {"true", "1", "yes"}:
+            return False
+        self._previous = data.get("previous") if isinstance(data.get("previous"), str) else None
+        self._created = bool(data.get("created", False))
+        self.started_at = (
+            float(data["started_at"]) if isinstance(data.get("started_at"), (int, float)) else None
+        )
+        self.duration_minutes = (
+            int(data["duration_minutes"])
+            if isinstance(data.get("duration_minutes"), int)
+            else None
+        )
+        self.active = True
+        return True
+
     def recover_if_needed(self) -> bool:
         """Restore DND state left behind by an unclean session exit."""
         if self.active:

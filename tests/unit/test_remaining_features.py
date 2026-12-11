@@ -94,6 +94,30 @@ def test_focus_mode_records_timed_session_metadata(tmp_path, monkeypatch):
     assert fm.remaining_seconds() is None
 
 
+def test_focus_mode_sync_from_recovery_restores_active_session(tmp_path, monkeypatch):
+    dnd = {"val": "false"}
+
+    def fake_run(argv):
+        if "-s" in argv:
+            dnd["val"] = argv[-1]
+            return CommandResult(True, 0)
+        if argv == ["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"]:
+            return CommandResult(True, 0, f"{dnd['val']}\n")
+        return CommandResult(True, 0)
+
+    monkeypatch.setattr(focus_service, "run_command", fake_run)
+    rec = tmp_path / "focus.json"
+    first = focus_service.FocusMode(recovery_path=rec)
+    assert first.enable(duration_minutes=15) is True
+
+    second = focus_service.FocusMode(recovery_path=rec)
+    assert second.active is False
+    assert second.sync_from_recovery() is True
+    assert second.active is True
+    assert second.duration_minutes == 15
+    assert second.remaining_seconds() is not None
+
+
 def test_layout_memory_snap_group_capture_and_restore(tmp_path):
     class FakeBackend:
         def __init__(self):

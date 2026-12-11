@@ -43,6 +43,8 @@ def test_unified_theme_css_covers_both_overlays_and_card_states():
     for css in (DARK_CSS, LIGHT_CSS):
         assert "window#swipeswitch-overlay" in css
         assert "window#swipeswitch-task-view" in css
+        assert "window#kali-ux-popup" in css
+        assert "window#snap-assist-overlay" in css
         assert ".card.selected" in css
         assert ".card.attention" in css
         assert ".card.minimized" in css
