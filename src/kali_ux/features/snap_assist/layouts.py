@@ -104,3 +104,32 @@ def zone_geometry(
 def complementary_zones(template: SnapTemplate, chosen: SnapZone) -> tuple[SnapZone, ...]:
     """Return the remaining zones in *template* after snapping to *chosen*."""
     return tuple(z for z in template.zones if z.zone_id != chosen.zone_id)
+
+
+STACKED_TEMPLATE = SnapTemplate(
+    "stacked",
+    "Top / Bottom",
+    (
+        SnapZone("top", "Top Half", 0.0, 0.0, 1.0, 0.5),
+        SnapZone("bottom", "Bottom Half", 0.0, 0.5, 1.0, 0.5),
+    ),
+)
+
+
+def templates_for_work_area(
+    work_area: tuple[int, int, int, int],
+) -> tuple[SnapTemplate, ...]:
+    """Return Snap Layout templates adapted to monitor width and orientation."""
+    _wx, _wy, wa_w, wa_h = work_area
+    if wa_w <= 0 or wa_h <= 0:
+        return SNAP_TEMPLATES
+    if wa_h > wa_w:
+        # Portrait display: favor vertical stacking + 2x2 grid
+        by_id = {t.template_id: t for t in SNAP_TEMPLATES}
+        return (STACKED_TEMPLATE, by_id["grid"], by_id["halves"])
+    if wa_w < 1400:
+        # Compact laptop display: omit 3-column and 25%-rail layouts
+        return tuple(
+            t for t in SNAP_TEMPLATES if t.template_id not in {"columns", "focus-center"}
+        )
+    return SNAP_TEMPLATES

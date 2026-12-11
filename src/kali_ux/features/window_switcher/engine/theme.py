@@ -65,6 +65,37 @@ button.task-card {
 button.task-card:hover { background: #34445e; border-color: #79aaff; }
 label.task-title { color: #f5f7fb; font-size: 12px; font-weight: 600; }
 .task-preview    { background: #111722; border-radius: 8px; }
+/* Snap Layouts flyout & preview outline */
+.snap-flyout {
+  background-color: rgba(24, 30, 42, 0.96);
+  border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 14px;
+  padding: 12px;
+}
+.snap-template {
+  background-color: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.10);
+  border-radius: 8px;
+  padding: 4px;
+}
+button.snap-pane {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  background-color: rgba(255,255,255,0.14);
+  border: 1px solid rgba(255,255,255,0.22);
+  border-radius: 5px;
+  transition: background-color 100ms ease-in-out, border-color 100ms ease-in-out;
+}
+button.snap-pane:hover {
+  background-color: rgba(96, 160, 255, 0.55);
+  border-color: #8fc0ff;
+}
+window#snap-preview-outline {
+  background-color: rgba(96, 160, 255, 0.20);
+  border: 2px solid rgba(143, 192, 255, 0.85);
+  border-radius: 14px;
+}
 """
 
 LIGHT_CSS = """\
@@ -117,6 +148,37 @@ button.task-card {
 button.task-card:hover { background: #ddeafc; border-color: #246fce; }
 label.task-title { color: #172235; font-size: 12px; font-weight: 600; }
 .task-preview    { background: #e0e8f4; border-radius: 8px; }
+/* Snap Layouts flyout & preview outline */
+.snap-flyout {
+  background-color: rgba(247, 249, 253, 0.97);
+  border: 1px solid rgba(35, 48, 68, 0.18);
+  border-radius: 14px;
+  padding: 12px;
+}
+.snap-template {
+  background-color: rgba(35, 65, 105, 0.05);
+  border: 1px solid rgba(35, 65, 105, 0.14);
+  border-radius: 8px;
+  padding: 4px;
+}
+button.snap-pane {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  background-color: rgba(35, 65, 105, 0.14);
+  border: 1px solid rgba(35, 65, 105, 0.24);
+  border-radius: 5px;
+  transition: background-color 100ms ease-in-out, border-color 100ms ease-in-out;
+}
+button.snap-pane:hover {
+  background-color: rgba(36, 111, 206, 0.42);
+  border-color: #246fce;
+}
+window#snap-preview-outline {
+  background-color: rgba(36, 111, 206, 0.18);
+  border: 2px solid rgba(36, 111, 206, 0.85);
+  border-radius: 14px;
+}
 """
 
 
