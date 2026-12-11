@@ -36,7 +36,12 @@ def build_parser():
     snap.add_argument(
         "--watch",
         action="store_true",
-        help="Watch for xfwm4 edge-tiles and open Snap Assist automatically",
+        help="Watch for xfwm4 edge-tiles and maximize-button hover flyouts",
+    )
+    snap.add_argument(
+        "--calibrate",
+        action="store_true",
+        help="Measure the maximize button position for the active xfwm4 theme",
     )
     swipe = sub.add_parser("swipeswitch", help="Start or check the SwipeSwitch X11/GTK3 interface")
     swipe.add_argument("--check", action="store_true", help="Check X11, GTK and touchpad access")
@@ -80,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_launcher_popup()
     if a.command == "snap":
+        if a.calibrate:
+            from kali_ux.features.snap_assist.hover_watcher import calibrate
+
+            return calibrate()
         from kali_ux.features.snap_assist.overlay import run_snap_command, run_snap_watcher
 
         if a.watch:

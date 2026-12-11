@@ -118,6 +118,9 @@ def pick_target(
         btn = maximize_button_rect(win.frame, titlebar_h, layout, metrics)
         if btn is None:
             return None
+        pad = (metrics or ButtonMetrics()).padding
+        if not btn.contains(px, py, padding=pad):
+            return None
         return HoverTarget(window_id=win.window_id, frame=win.frame, button=btn)
     return None
 
