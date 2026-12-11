@@ -39,16 +39,14 @@ All registry entries are labelled **prototype**. That is intentional. Code and a
 
 ## Verification
 
-The current build-container verification records:
+The current automated verification records:
 
-- **88 passed, 0 skipped** in pytest.
-- The Wnck tracker logic is unit-tested without importing GI; live libwnck behavior still requires the target desktop.
-- Ruff lint: passed.
-- Ruff formatting check: passed.
+- **145 passed, 0 failed** in pytest.
+- The tracker and GTK glue are unit-tested without requiring a live display; live `libwnck` / `xfwm4` / touchpad behavior still requires the target desktop.
 - Python compilation: passed.
-- CLI version/status smoke tests: passed.
-- Wheel build and isolated installation: passed; artifact hash is recorded in `docs/VERIFICATION_REPORT.md`.
+- CLI version/status/features/snap/focus smoke tests: passed.
+- Debian `.deb` build (`./scripts/build-deb.sh`) and extracted-package smoke test: passed; artifact hash is recorded in `docs/VERIFICATION_REPORT.md` and `dist/SHA256SUMS.txt`.
 
 ## Not claimed complete
 
-No live touchpad gesture test, real XFCE overlay test, multi-monitor acceptance, accessibility review, clean Debian install/upgrade/removal test or Wayland support has been completed in this environment. No `.deb` or APT repository is shipped.
+No live physical touchpad gesture test, multi-monitor acceptance, or `sudo apt install`/`remove` lifecycle test has been completed in this sandbox. No APT repository, autostart entry, or systemd user unit is shipped.

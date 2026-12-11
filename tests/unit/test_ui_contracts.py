@@ -70,3 +70,5 @@ def test_control_center_exposes_system_app_integration_hooks():
     assert callable(main)
     desktop_entry = Path("packaging/kali-ux.desktop").read_text(encoding="utf-8")
     assert "StartupWMClass=kali-ux" in desktop_entry
+    assert "Icon=kali-ux" in desktop_entry
+    assert Path("packaging/icons/kali-ux.svg").exists()

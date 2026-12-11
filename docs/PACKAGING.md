@@ -47,4 +47,4 @@ Each release should include:
 
 ## Alpha.6 status
 
-Alpha.6 is distributed as a source archive and a Python wheel. It does not yet include Debian packaging metadata, a `.deb`, a signed APT repository, a systemd user unit or an autostart installer. This is deliberate: dependency declarations and lifecycle scripts must be tested on the supported Kali release before native packages are published. The install path and current artifact verification are documented in `docs/INSTALL.md` and `docs/VERIFICATION_REPORT.md`.
+Alpha.6 includes Debian packaging metadata under `debian/` and a reproducible local `.deb` build script (`./scripts/build-deb.sh` -> `dist/kali-ux_0.3.0~a6-1_all.deb` + `dist/SHA256SUMS.txt`). A signed APT repository, autostart installer, and systemd user unit remain intentionally deferred until `apt install`/`upgrade`/`remove` lifecycle tests are completed on the target Kali release. See `docs/INSTALL.md` and `docs/VERIFICATION_REPORT.md`.

@@ -1,0 +1,38 @@
+Source: kali-ux
+Section: utils
+Priority: optional
+Maintainer: Kali UX contributors <derick62@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-python,
+ pybuild-plugin-pyproject,
+ python3-all,
+ python3-setuptools,
+ python3-wheel,
+Standards-Version: 4.7.0
+Homepage: https://github.com/derrick62/kali-ux-v1
+
+Package: kali-ux
+Architecture: all
+Depends:
+ ${misc:Depends},
+ ${python3:Depends},
+ gir1.2-gdkpixbuf-2.0,
+ gir1.2-gtk-3.0,
+ gir1.2-wnck-3.0,
+ libinput-tools,
+ python3 (>= 3.10),
+ python3-gi,
+ wmctrl,
+ x11-utils,
+ xfconf,
+Recommends:
+ brightnessctl,
+ libnotify-bin,
+ python3-pil,
+ xfce4-power-manager,
+Description: Modular desktop-experience suite for Kali Linux XFCE on X11
+ Kali UX combines touchpad window switching (SwipeSwitch), Windows 11-style
+ Snap Assist and Snap Layouts, Task View, Window Peek, Clipboard History,
+ Quick Panel, Focus Tools, Application Launcher, and Layout Memory while
+ leaving xfwm4 authoritative for window management.

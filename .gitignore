@@ -8,3 +8,9 @@ dist/
 *.egg-info/
 .coverage
 htmlcov/
+debian/.debhelper/
+debian/kali-ux/
+debian/*.substvars
+debian/*.log
+debian/files
+debian/debhelper-build-stamp

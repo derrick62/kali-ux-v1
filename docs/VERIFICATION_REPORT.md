@@ -5,19 +5,17 @@
 
 ## Automated verification
 
-- Pytest: **88 passed, 0 skipped**.
-- No tests were skipped. The tracker logic is unit-tested without importing GI; live libwnck behavior still requires the target desktop.
-- Ruff lint: passed.
-- Ruff format check: passed.
-- Python bytecode compilation: passed.
-- CLI version and status smoke tests: passed.
-- Window-manager adapter, layout identity, gesture parser, action routing, conflict detection, launcher metadata, Focus Mode lifecycle, Window Peek capture logic, UI callback contracts and SwipeSwitch process supervision have automated unit coverage.
+- Pytest: **145 passed, 0 failed**.
+- No tests were skipped. The tracker and GTK glue are unit-tested without requiring a live display; live `libwnck` / `xfwm4` / touchpad behavior still requires the target desktop.
+- Python bytecode compilation (`python3 -m compileall -q src tests`): passed.
+- CLI smoke tests (`--version`, `features`, `status`, `snap --help`, `focus --help`): passed.
+- Milestone 1 window-service and 5-state lifecycle contracts, Snap Hover Flyout (`hover_zone.py`), Top-Center Drag Bar (`drag_bar.py`), adaptive Snap Layouts, `_NET_FRAME_EXTENTS` alignment, X11 timestamp activation, launcher localization/frecency/terminal fallback, clipboard exclusions/pinning, Quick Panel controls, Focus Mode crash recovery, and Layout Memory Snap Groups all have automated unit coverage.
 
 ## Build verification
 
-- Wheel: `kali_ux-0.3.0a6-py3-none-any.whl` (67,559 bytes).
-- SHA-256: `07fbe30f7383b0abc6d71ff8365ea948ec78ebadba45c59d9348643f7129b174`.
-- Installed into an isolated target directory with `pip --no-deps --target`; the installed CLI reported `kali-ux 0.3.0a6` and the installed `status` command returned valid JSON with 9 feature entries.
+- Debian package: `dist/kali-ux_0.3.0~a6-1_all.deb` (`83,312` bytes).
+- SHA-256: `d8fca90218f90535102d90cdf9e877db7a1c831fcae5a2d546ea4dcae9ccc0ae`.
+- Extracted `.deb` with `dpkg-deb -x` into a disposable directory and verified `/usr/bin/kali-ux`, `/usr/share/applications/kali-ux.desktop`, `/usr/share/icons/hicolor/scalable/apps/kali-ux.svg`, `--version`, `features`, and `status`.
 
 ## Not verified in this environment
 

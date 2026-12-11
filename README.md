@@ -10,15 +10,15 @@
 |---|---|---|
 | SwipeSwitch | Three-finger MRU switching, Task View, Show Desktop/restore, four-finger workspace navigation, configurable unaccelerated deltas, cancellation and timeout handling | X11, GTK3, libwnck, libinput tools and readable touchpad device; input listener remains an explicitly started `libinput debug-events` provider |
 | Shared Gesture Infrastructure | One input-service owner, normalized event fan-out, action routing and read-only conflict detection | Other gesture daemons are reported, never disabled or reconfigured automatically; service starts only with SwipeSwitch |
-| Task View / Window Overview | GTK3 window grid, keyboard selection, live-XID activation and icon fallback | Uses libwnck; optional previews require GdkX11 and the Window Peek feature enabled |
+| Task View / Window Overview | GTK3 window grid, search filter, workspace pills, keyboard selection, live-XID activation, lazy thumbnails and icon fallback | Uses libwnck; optional previews require GdkX11 and the Window Peek feature enabled |
 | Window Peek | On-demand local X11 snapshots, aspect-preserving scaling and lazy capture | Obscured, minimized, protected or destroyed windows fall back to application icons; previews are not persisted |
-| Snap Assist | Eight half/quarter-screen presets using monitor work-area geometry | Requests geometry through the shared `wmctrl` adapter; `xfwm4` remains in control |
-| Clipboard History | Opt-in GTK clipboard monitoring, bounded session history, deduplication, search, copy-back and clear | Memory-only; no persistence, sensitive-app detection or automatic secret classification |
-| Quick Panel | Opens display, sound, network, power and keyboard settings applications | Missing optional applications are disabled with an explanation |
-| Focus Tools | Timed do-not-disturb sessions with restoration on timeout or normal application exit | Requires `xfconf-query` and `xfce4-notifyd-config`; abrupt session/process termination still needs manual validation |
-| Application Launcher | XDG desktop-entry discovery, metadata/category search, icons, keyboard activation, refresh and `gio launch` | Respects desktop-entry visibility and `TryExec` constraints; no Wayland-specific backend |
-| Layout Memory | Named geometry/workspace snapshots, identity checks, restore and delete | Stores no window titles; restore is best-effort and skips stale/reused XIDs |
-| Control Center | Theme-aware GTK3 dashboard with page builders separated from application orchestration | Feature preferences are distinct from runtime availability and do not silently start daemons |
+| Snap Assist | Multi-pane Windows 11-style snap layouts, maximize-button hover flyout, top-edge drag bar, visual layout picker and remaining-zone window suggestions | Uses `_NET_FRAME_EXTENTS` and monitor work-area geometry via `wmctrl`; `xfwm4` remains in control |
+| Clipboard History | Opt-in GTK clipboard monitoring, `Win+V` (`kali-ux clipboard`) popup, `WM_CLASS` exclusions, pinning, bounded history, search, copy-back and clear | Memory-only; no persistence or automatic secret classification |
+| Quick Panel | Live `kali-ux panel` popup and dashboard controls (volume/mute, Wi-Fi, brightness, Presentation Mode, Power Profile) plus system settings launchers | Missing optional applications or backends are disabled with an explanation |
+| Focus Tools | Timed do-not-disturb sessions (`kali-ux focus`), live countdown, crash-recovery state file and restoration on timeout or exit | Requires `xfconf-query` and `xfce4-notifyd-config` |
+| Application Launcher | Floating `kali-ux launcher` popup and tab with XDG desktop-entry discovery, localized metadata, frecency ranking, `Terminal=true` support and `gio launch` | Respects desktop-entry visibility and `TryExec` constraints; no Wayland-specific backend |
+| Layout Memory | Named geometry/workspace snapshots, topology scaling across monitor changes, Snap Groups, identity checks, restore and delete | Stores no window titles; restore is best-effort and skips stale/reused XIDs |
+| Control Center | Theme-aware `Gtk.Application` (`org.kali.KaliUX`) dashboard with custom `kali-ux.svg` icon, shortcut binders and separated page builders | Feature preferences are distinct from runtime availability and do not silently start daemons |
 | Diagnostics | Platform capability report and gesture-provider process/autostart scan | Read-only; does not change system settings or input permissions |
 
 ## Platform contract
@@ -33,9 +33,16 @@
 
 ## Install and run
 
-Install GTK/PyGObject/libwnck from Kali packages, then install the Python project in a user-owned virtual environment. Use `--system-site-packages` so the venv can see distribution-provided GI bindings. Do not use `sudo pip`.
+Install the local Debian package directly (recommended for Kali XFCE/X11):
 
-See [`docs/INSTALL.md`](docs/INSTALL.md) for exact dependencies and commands.
+```bash
+./scripts/build-deb.sh
+sudo apt install ./dist/kali-ux_0.3.0~a6-1_all.deb
+```
+
+Or install GTK/PyGObject/libwnck from Kali packages and install the Python project in a user-owned virtual environment with `--system-site-packages` so the venv can see distribution-provided GI bindings (do not use `sudo pip`).
+
+See [`docs/INSTALL.md`](docs/INSTALL.md) for exact dependencies, source/venv commands, and uninstall instructions.
 
 ```bash
 kali-ux init
@@ -71,16 +78,19 @@ Clipboard contents remain in memory only. Layout snapshots are written only afte
 src/kali_ux/
   core/                  configuration, paths and feature registry
   platform/              capability, command, GTK and shared window adapters
+  services/              shared desktop, window, clipboard and settings services
   features/               independently bounded feature services
   control_center/         feature preference and availability model
   diagnostics/            read-only health and conflict reporting
+  design/                 shared theme tokens, layout helpers and UI primitives
   ui/                     application orchestration and separated page builders
     pages/
 
 tests/                    unit and component tests
 docs/                     product, architecture, research and operational guides
-packaging/                desktop-entry template and packaging notes
-scripts/                  developer verification helpers
+debian/                   Debian package metadata and install rules
+packaging/                desktop-entry template, icons/ (`kali-ux.svg`) and packaging notes
+scripts/                  developer verification and `.deb` build helpers
 ```
 
 ## Development and verification
@@ -90,6 +100,6 @@ python -m pip install -e '.[dev]'
 ./scripts/check.sh
 ```
 
-The current automated suite reports **142 passed, 0 skipped**. Automated checks do not replace manual acceptance on Kali XFCE/X11. See `docs/TESTING.md` for the target desktop matrix.
+The current automated suite reports **145 passed, 0 failed** (`PYTHONPATH=src python3 -m pytest -q`). Automated checks do not replace manual acceptance on Kali XFCE/X11. See `docs/TESTING.md` for the target desktop matrix.
 
-The package is still an alpha source/wheel release. A Debian package, signed APT repository, autostart entry and systemd user unit are intentionally not shipped until their lifecycle and user-consent behavior can be tested on the target release.
+A local Debian package (`dist/kali-ux_0.3.0~a6-1_all.deb`) is built via `./scripts/build-deb.sh`, while a signed APT repository, autostart entry and systemd user unit remain deferred until their lifecycle and user-consent behavior can be tested on the target release.

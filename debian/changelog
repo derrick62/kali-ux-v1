@@ -1,0 +1,9 @@
+kali-ux (0.3.0~a6-1) unstable; urgency=medium
+
+  * Initial Debian package build for Kali Linux XFCE on X11.
+  * Includes Milestone 1 lifecycle/window contracts, SwipeSwitch v0.3.7 UI,
+    Windows 11-style Snap Assist / Snap Layouts / Hover Flyout / Top Drag Bar,
+    Task View filtering/lazy previews, Quick Panel, Win+V Clipboard,
+    Application Launcher, Focus Tools, and Layout Memory Snap Groups.
+
+ -- Kali UX contributors <derick62@users.noreply.github.com>  Fri, 11 Dec 2026 22:00:00 +0200

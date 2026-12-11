@@ -123,7 +123,14 @@ class KaliUXWindow:
             )
         else:
             self.window = Gtk.Window(title="Kali UX · Desktop Control Center")
-        self.window.set_icon_name("preferences-desktop")
+        local_icon = Path(__file__).resolve().parents[3] / "packaging" / "icons" / "kali-ux.svg"
+        if local_icon.exists():
+            try:
+                self.window.set_icon_from_file(str(local_icon))
+            except Exception:
+                self.window.set_icon_name("kali-ux")
+        else:
+            self.window.set_icon_name("kali-ux")
         if hasattr(self.window, "set_wmclass"):
             self.window.set_wmclass("kali-ux", "Kali UX Control Center")
         self.window.set_default_size(1000, 720)
