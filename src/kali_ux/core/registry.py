@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from kali_ux.core.lifecycle import FeatureLifecycleManager, OnDemandLifecycleHandler
+
 
 @dataclass(frozen=True)
 class Feature:
@@ -10,6 +12,7 @@ class Feature:
     description: str
     status: str
     requires: tuple[str, ...] = ()
+    lifecycle_mode: str = "on_demand"
 
 
 FEATURES = (
@@ -19,6 +22,7 @@ FEATURES = (
         "Gesture-driven MRU window switching and desktop actions",
         "prototype",
         ("X11", "GTK3", "libwnck", "libinput", "input access"),
+        lifecycle_mode="process",
     ),
     Feature(
         "window_overview",
@@ -40,6 +44,7 @@ FEATURES = (
         "Opt-in, bounded, session-only clipboard text history",
         "prototype",
         ("X11", "GTK clipboard"),
+        lifecycle_mode="session",
     ),
     Feature(
         "quick_panel", "Quick Panel", "Shortcuts to existing XFCE controls", "prototype", ("XFCE",)
@@ -50,6 +55,7 @@ FEATURES = (
         "Optional do-not-disturb and focus session controls",
         "prototype",
         ("XFCE", "xfconf-query"),
+        lifecycle_mode="session",
     ),
     Feature(
         "launcher", "Application Launcher", "Desktop-entry search and launch", "prototype", ("gio",)
@@ -69,3 +75,12 @@ FEATURES = (
         ("X11", "wmctrl"),
     ),
 )
+
+
+def build_default_lifecycle_manager() -> FeatureLifecycleManager:
+    """Create a lifecycle manager pre-populated with default on-demand handlers."""
+    manager = FeatureLifecycleManager()
+    for feature in FEATURES:
+        if feature.lifecycle_mode == "on_demand":
+            manager.register(feature.key, OnDemandLifecycleHandler(feature.key))
+    return manager

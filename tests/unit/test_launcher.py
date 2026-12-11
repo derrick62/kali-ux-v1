@@ -14,6 +14,8 @@ def test_launcher_discovers_desktop_metadata_and_searches_categories(monkeypatch
         "Categories=Development;TextEditor;\n",
         encoding="utf-8",
     )
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / ".local/share"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "sys-share"))
     monkeypatch.setattr(launcher_service.Path, "home", lambda: tmp_path)
     launcher = launcher_service.ApplicationLauncher()
     result = launcher.search("development")
@@ -30,6 +32,10 @@ def test_launcher_skips_hidden_desktop_entries(monkeypatch, tmp_path):
         "[Desktop Entry]\nType=Application\nName=Hidden\nExec=hidden\nHidden=true\n",
         encoding="utf-8",
     )
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / ".local/share"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "sys-share"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / ".local/share"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "sys-share"))
     monkeypatch.setattr(launcher_service.Path, "home", lambda: tmp_path)
     launcher = launcher_service.ApplicationLauncher()
     assert all(entry.name != "Hidden" for entry in launcher.entries)

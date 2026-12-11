@@ -11,11 +11,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from kali_ux.control_center.controller import ControlCenterController
 from kali_ux.control_center.model import ControlCenterModel
+from kali_ux.core.lifecycle import ProcessLifecycleHandler
 from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.diagnostics.report import build_report
 from kali_ux.features.clipboard_history.service import ClipboardHistory
-from kali_ux.features.focus_tools.service import FocusMode
+from kali_ux.features.focus_tools.service import FocusLifecycleHandler, FocusMode
 from kali_ux.features.launcher.service import ApplicationLauncher
 from kali_ux.features.layout_memory.service import LayoutMemory
 from kali_ux.features.snap_assist.service import SnapService
@@ -57,6 +59,7 @@ class KaliUXWindow:
     def __init__(self, Gtk, Gdk, GLib, Pango, Wnck):
         self.Gtk, self.Gdk, self.GLib, self.Pango, self.Wnck = Gtk, Gdk, GLib, Pango, Wnck
         self.model = ControlCenterModel()
+        self.controller = ControlCenterController(self.model)
         self.config = self.model.config
         self._feature_controls = {}
         clipboard_config = self.config.get("clipboard", {})
@@ -65,8 +68,21 @@ class KaliUXWindow:
             max_item_bytes=clipboard_config.get("max_item_bytes", 65536),
         )
         self.focus = FocusMode()
+        self.controller.recover_unclean_focus(self.focus)
+        self.model.register_lifecycle_handler(
+            "focus_tools",
+            FocusLifecycleHandler(self.focus, owner_name="control_center"),
+        )
         self._focus_timer_id = None
         self.swipeswitch_process = SwipeSwitchProcess()
+        self.model.register_lifecycle_handler(
+            "window_switcher",
+            ProcessLifecycleHandler(
+                "window_switcher",
+                self.swipeswitch_process,
+                owner_name="control_center",
+            ),
+        )
         self._swipeswitch_poll_id = None
         self._swipeswitch_stop_deadline = None
         self._swipeswitch_stop_requested = False

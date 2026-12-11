@@ -39,3 +39,16 @@ class WindowPeek:
             )
         except Exception:
             return False, "GTK3 GdkX11 bindings are unavailable."
+
+    @staticmethod
+    def describe_fallback(
+        *, minimized: bool = False, wm_class: str = "", reduced_motion: bool = False
+    ) -> dict[str, str]:
+        """Return structured fallback metadata when an X11 preview cannot be captured."""
+        badge = "Minimized" if minimized else "Icon fallback"
+        icon_name = wm_class.split(".")[0].lower() if wm_class else "application-x-executable"
+        return {
+            "badge": badge,
+            "icon_name": icon_name,
+            "motion": "none" if reduced_motion else "fade",
+        }

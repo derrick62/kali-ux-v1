@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from kali_ux.platform.window_manager import X11WindowManager
+from kali_ux.services.windows import WindowBackend, WindowInfo, WindowService
 
 PRESETS = {
     "left": (0, 0, 0.5, 1),
@@ -15,10 +15,28 @@ PRESETS = {
     "bottom-right": (0.5, 0.5, 0.5, 0.5),
 }
 
+COMPLEMENTARY_PRESETS = {
+    "left": ("right", "top-right", "bottom-right"),
+    "right": ("left", "top-left", "bottom-left"),
+    "top": ("bottom", "bottom-left", "bottom-right"),
+    "bottom": ("top", "top-left", "top-right"),
+    "top-left": ("top-right", "right", "bottom-left"),
+    "top-right": ("top-left", "left", "bottom-right"),
+    "bottom-left": ("bottom-right", "right", "top-left"),
+    "bottom-right": ("bottom-left", "left", "top-right"),
+}
+
 
 class SnapService:
-    def __init__(self, window_manager: X11WindowManager | None = None):
-        self.window_manager = window_manager or X11WindowManager()
+    def __init__(
+        self,
+        window_manager: WindowService | WindowBackend | None = None,
+    ):
+        if isinstance(window_manager, WindowService):
+            self.window_service = window_manager
+        else:
+            self.window_service = WindowService(window_manager)
+        self.window_manager = self.window_service.backend
 
     @staticmethod
     def geometry_for_preset(
@@ -52,4 +70,39 @@ class SnapService:
         geometry = self.geometry_for_preset(preset, screen_width, screen_height, x, y)
         if geometry is None:
             return False
-        return self.window_manager.snap_active(*geometry)
+        return self.window_service.snap_active(*geometry)
+
+    def snap_window(
+        self,
+        window_id: str,
+        preset: str,
+        screen_width: int,
+        screen_height: int,
+        x: int = 0,
+        y: int = 0,
+    ) -> bool:
+        geometry = self.geometry_for_preset(preset, screen_width, screen_height, x, y)
+        if geometry is None:
+            return False
+        return self.window_service.set_geometry(window_id, *geometry)
+
+    def suggest_complementary(
+        self,
+        preset: str,
+        *,
+        exclude_window_id: str | None = None,
+        desktop: int | None = None,
+        limit: int = 6,
+    ) -> tuple[tuple[str, ...], list[WindowInfo]]:
+        """Return complementary snap presets and candidate windows to fill them."""
+        target_presets = COMPLEMENTARY_PRESETS.get(preset, ())
+        if not target_presets:
+            return (), []
+        windows = self.window_service.list_windows() or []
+        candidates = [
+            win
+            for win in windows
+            if win.window_id != exclude_window_id
+            and (desktop is None or win.desktop == desktop)
+        ]
+        return target_presets, candidates[: max(0, limit)]

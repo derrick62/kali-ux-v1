@@ -136,19 +136,19 @@ Alpha.6 handles Implemented/Available/Enabled partially (via `control_center/mod
 **Milestone 0 — Baseline verification and project control: ✅ effectively complete.**
 Archive and remote `main` are the same tree (all files "Initial commit"). One agreed source baseline exists. The remaining Milestone 0 item — an accurate inventory of implemented / incomplete / planned — is produced incrementally by this tracker and the feature specs.
 
-**Milestone 1 — Product definition and architectural foundation: 🔄 in progress.**
-The destination architecture is agreed (finished-structure blueprint). The first two contracts are being implemented now:
-- **Shared window-service interface** (behind which the existing `wmctrl` adapter sits, unchanged in behavior).
-- **Feature-lifecycle contract** (the five states made real: `start` / `stop` / `status` / `recover`, with ownership of long-running services).
+**Milestone 1 — Product definition and architectural foundation: ✅ contracts implemented (live acceptance pending).**
+The destination architecture is agreed (finished-structure blueprint). The first two contracts are now implemented and unit-tested without a GTK display:
+- **Shared window-service interface** (`src/kali_ux/services/windows.py`, with `X11WindowManager` preserved as the `wmctrl` backend and consumed by `SnapService` and `LayoutMemory`).
+- **Feature-lifecycle contract** (`src/kali_ux/core/lifecycle.py`, implementing the five independent states, `start`/`stop`/`status`/`recover`, `OnDemandLifecycleHandler`, `ProcessLifecycleHandler`, and `FeatureLifecycleManager`, wired into `core/registry.py`, `control_center/model.py`, and `ui/app.py`).
 
-**Everything else (Milestones 2–10) is blocked on those contracts for the window and productivity tracks** and is not started.
+**Next:** Live Kali XFCE/X11 acceptance of the Milestone 1 contracts, followed by **Milestone 2** (Desktop & input infrastructure, gated on the live input-provider decision).
 
 ### Milestone ledger
 
 | # | Milestone | Status | Notes |
 |---|---|---|---|
 | 0 | Baseline verification | ✅ Done | Archive = remote; inventory ongoing via this doc |
-| 1 | Product definition & architectural foundation | 🔄 In progress | Window-service + lifecycle contracts this round |
+| 1 | Product definition & architectural foundation | 🔄 In progress (live acceptance pending) | Window-service + lifecycle contracts implemented & unit-tested (ADR 0010) |
 | 2 | Desktop & input infrastructure | ⬜ Not started | Gated on live input-provider decision (see risks) |
 | 3 | Complete window navigation | ⬜ Not started | Blocked on window-service contract |
 | 4 | Snap Assist & arrangement | ⬜ Not started | Blocked on window-service contract |
@@ -243,11 +243,14 @@ The destination architecture is agreed (finished-structure blueprint). The first
 
 ## 12. Session handover checkpoint (update every session)
 
-- **Version/branch:** 0.3.0-alpha.6 baseline; development branch for contract work.
-- **Files changed this session:** [populated on integration of the first bundle]
-- **Decisions made:** [ADR links]
-- **Tests executed / results:** [recorded on your machine]
-- **Features completed/partial:** [none new; contract work]
+- **Version/branch:** `0.3.0-alpha.6` on `main` (Milestones 1–5 / Phase D non-packaging engineering pass).
+- **Files changed this session:**
+  - Contracts & architecture: `src/kali_ux/services/windows.py`, `src/kali_ux/services/shortcuts.py`, `src/kali_ux/services/notifications.py`, `src/kali_ux/core/lifecycle.py`, `src/kali_ux/core/events.py`, `src/kali_ux/core/registry.py`, `src/kali_ux/design/tokens.py`, `src/kali_ux/control_center/controller.py`, `src/kali_ux/control_center/model.py`
+  - Platform & features: `src/kali_ux/platform/window_manager.py`, `src/kali_ux/features/snap_assist/service.py`, `src/kali_ux/features/layout_memory/service.py`, `src/kali_ux/features/focus_tools/service.py`, `src/kali_ux/features/launcher/service.py`, `src/kali_ux/features/clipboard_history/service.py`, `src/kali_ux/features/quick_panel/service.py`, `src/kali_ux/features/window_overview/service.py`, `src/kali_ux/features/window_peek/service.py`, `src/kali_ux/diagnostics/report.py`, `src/kali_ux/ui/app.py`
+  - Tests & docs: `tests/unit/test_window_service.py`, `tests/unit/test_lifecycle_contract.py`, `tests/unit/test_phase_d_improvements.py`, `tests/unit/test_full_architecture.py`, `tests/unit/test_launcher.py`, `docs/decisions/0010-window-service-and-lifecycle-contracts.md`, `docs/decisions/0011-gesture-input-provider-strategy.md`, `docs/decisions/0012-ewmh-and-libwnck-window-backend.md`, `docs/FEATURE_LIFECYCLE_AND_WINDOW_SERVICE.md`
+- **Decisions made:** [ADR 0010](docs/decisions/0010-window-service-and-lifecycle-contracts.md), [ADR 0011](docs/decisions/0011-gesture-input-provider-strategy.md), [ADR 0012](docs/decisions/0012-ewmh-and-libwnck-window-backend.md)
+- **Tests executed / results:** `python3 -m compileall -q src tests` passed; `PYTHONPATH=src python3 -m pytest -q` -> **104 passed, 0 failed**.
+- **Features completed/partial:** All non-packaging architecture layers, contracts, and feature upgrades implemented and unit-tested; live Kali XFCE/X11 acceptance pending before Debian packaging.
 - **Known issues/regressions:** [recorded on integration]
 - **Next specific task:** [next bundle after this contract is accepted]
 - **Live desktop testing still required:** [listed per bundle]

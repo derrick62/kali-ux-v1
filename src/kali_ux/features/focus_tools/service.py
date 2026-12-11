@@ -2,14 +2,82 @@
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from kali_ux.core.paths import DATA_HOME
 from kali_ux.platform.commands import run_command
 
 
 class FocusMode:
-    def __init__(self):
+    def __init__(self, recovery_path: Path | None = None):
         self._previous: str | None = None
         self._created = False
         self.active = False
+        self.recovery_path = recovery_path or DATA_HOME / "focus_recovery.json"
+
+    def _save_recovery(self) -> None:
+        payload = {"previous": self._previous, "created": self._created}
+        try:
+            self.recovery_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                prefix=".focus-recovery-", dir=self.recovery_path.parent
+            )
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    json.dump(payload, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, self.recovery_path)
+                self.recovery_path.chmod(0o600)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError:
+            pass
+
+    def _clear_recovery(self) -> None:
+        try:
+            self.recovery_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _load_recovery(self) -> tuple[str | None, bool] | None:
+        if not self.recovery_path.exists():
+            return None
+        try:
+            data = json.loads(self.recovery_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        previous = data.get("previous")
+        created = data.get("created")
+        if previous is not None and not isinstance(previous, str):
+            return None
+        if not isinstance(created, bool):
+            return None
+        return previous, created
+
+    def has_pending_recovery(self) -> bool:
+        return not self.active and self._load_recovery() is not None
+
+    def recover_if_needed(self) -> bool:
+        """Restore DND state left behind by an unclean session exit."""
+        if self.active:
+            return True
+        loaded = self._load_recovery()
+        if loaded is None:
+            return True
+        self._previous, self._created = loaded
+        self.active = True
+        return self.disable()
 
     def enable(self) -> bool:
         # Repeated enable requests must not replace the original value with True.
@@ -42,6 +110,7 @@ class FocusMode:
             self._created = True
             self._previous = None
             self.active = True
+            self._save_recovery()
             return True
         updated = run_command(
             [
@@ -62,6 +131,7 @@ class FocusMode:
         self._previous = previous
         self._created = False
         self.active = True
+        self._save_recovery()
         return True
 
     def disable(self) -> bool:
@@ -76,6 +146,7 @@ class FocusMode:
             self.active = False
             self._previous = None
             self._created = False
+            self._clear_recovery()
             return True
         if self._created:
             restored = run_command(
@@ -105,4 +176,39 @@ class FocusMode:
         self.active = False
         self._previous = None
         self._created = False
+        self._clear_recovery()
         return True
+
+
+class FocusLifecycleHandler:
+    """Lifecycle handler for FocusMode with crash-recovery support."""
+
+    def __init__(self, focus: FocusMode, *, owner_name: str = "control_center"):
+        self._focus = focus
+        self._owner_name = owner_name
+
+    @property
+    def owner_name(self) -> str:
+        return self._owner_name
+
+    def start(self) -> tuple[bool, str]:
+        if self._focus.enable():
+            return True, "Focus mode enabled."
+        return False, "Could not enable focus mode via xfconf-query."
+
+    def stop(self) -> tuple[bool, str]:
+        if self._focus.disable():
+            return True, "Focus mode restored."
+        return False, "Could not restore previous notification setting."
+
+    def status(self) -> tuple[bool, bool, str]:
+        if self._focus.active:
+            return True, True, "focus session active"
+        if self._focus.has_pending_recovery():
+            return False, False, "pending recovery from unclean exit"
+        return False, True, "inactive"
+
+    def recover(self) -> tuple[bool, str]:
+        if self._focus.recover_if_needed():
+            return True, "Focus mode state recovered."
+        return False, "Could not recover focus mode state."

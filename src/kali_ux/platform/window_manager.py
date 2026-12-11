@@ -85,3 +85,78 @@ class X11WindowManager:
             return False
         result = self._run(["wmctrl", "-r", ":ACTIVE:", "-e", f"0,{x},{y},{width},{height}"])
         return result.available and result.returncode == 0
+
+    def active_window_id(self) -> str | None:
+        result = self._run(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
+        if not result.available or result.returncode != 0:
+            return None
+        match = re.search(r"0x[0-9a-fA-F]+", result.stdout)
+        if not match:
+            return None
+        raw = match.group(0)
+        if int(raw, 16) == 0:
+            return None
+        return f"0x{int(raw, 16):08x}"
+
+    def list_workspaces(self) -> list[dict[str, object]]:
+        result = self._run(["wmctrl", "-d"])
+        if not result.available or result.returncode != 0:
+            return []
+        workspaces: list[dict[str, object]] = []
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 9:
+                continue
+            try:
+                index = int(parts[0])
+            except ValueError:
+                continue
+            current = parts[1] == "*"
+            work_area = None
+            wa_index = next((i for i, token in enumerate(parts) if token == "WA:"), None)
+            if wa_index is not None and wa_index + 2 < len(parts):
+                try:
+                    pos_x, pos_y = (int(v) for v in parts[wa_index + 1].split(","))
+                    width, height = (int(v) for v in parts[wa_index + 2].split("x"))
+                    if width > 0 and height > 0:
+                        work_area = (pos_x, pos_y, width, height)
+                except ValueError:
+                    work_area = None
+                name_tokens = parts[wa_index + 3 :]
+            else:
+                name_tokens = parts[8:]
+            name = " ".join(name_tokens) if name_tokens else f"Workspace {index + 1}"
+            workspaces.append(
+                {
+                    "index": index,
+                    "current": current,
+                    "name": name,
+                    "work_area": work_area,
+                }
+            )
+        return workspaces
+
+    def list_monitors(self) -> list[dict[str, object]]:
+        result = self._run(["xrandr", "--query"])
+        if not result.available or result.returncode != 0:
+            return []
+        monitors: list[dict[str, object]] = []
+        pattern = re.compile(
+            r"^(\S+)\s+connected(?:\s+(primary))?\s+(\d+)x(\d+)\+(-?\d+)\+(-?\d+)"
+        )
+        for line in result.stdout.splitlines():
+            match = pattern.match(line.strip())
+            if not match:
+                continue
+            name, primary, w, h, x, y = match.groups()
+            monitors.append(
+                {
+                    "name": name,
+                    "primary": primary == "primary",
+                    "x": int(x),
+                    "y": int(y),
+                    "width": int(w),
+                    "height": int(h),
+                }
+            )
+        return monitors
