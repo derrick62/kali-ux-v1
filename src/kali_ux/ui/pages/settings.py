@@ -2,6 +2,8 @@
 
 import shutil
 
+from kali_ux.features.window_switcher.autostart import is_autostart_enabled
+
 
 def appearance(app):
     page = app._page("Appearance", "appearance")
@@ -21,9 +23,8 @@ def gestures(app):
     app._card(
         page,
         "Gesture provider",
-        "Gesture input is not started automatically. SwipeSwitch uses one shared "
-        "libinput listener after checking device readability; known competing handlers "
-        "are reported without being changed.",
+        "SwipeSwitch uses one shared libinput listener after checking device readability; "
+        "known competing handlers are reported without being changed.",
     )
     providers = [
         name for name in ("touchegg", "libinput-gestures", "fusuma", "gebaar") if shutil.which(name)
@@ -54,6 +55,16 @@ def gestures(app):
     app._button(actions, "Scan conflicts", app.show_gesture_conflicts)
     app._button(actions, "Check touchpad", app.check_swipeswitch_environment)
     app._button(actions, "View log", app.show_swipeswitch_log)
+
+    app.swipeswitch_autostart_check = app.Gtk.CheckButton(
+        label="Start SwipeSwitch automatically when I log in"
+    )
+    app.swipeswitch_autostart_check.set_active(is_autostart_enabled())
+    app.swipeswitch_autostart_check.connect(
+        "toggled", lambda w: app.toggle_swipeswitch_autostart(w)
+    )
+    app._bind_feature_control("window_switcher", app.swipeswitch_autostart_check)
+    page.pack_start(app.swipeswitch_autostart_check, False, False, 0)
 
     ref = app.Gtk.Expander(label="Gesture reference")
     ref_label = app.Gtk.Label(

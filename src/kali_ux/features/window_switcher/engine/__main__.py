@@ -5,6 +5,9 @@ import logging
 import os
 import signal
 
+from pathlib import Path
+
+from kali_ux.core.paths import DATA_HOME
 from kali_ux.features.gesture_control.service import GestureInputService
 from kali_ux.features.window_peek.service import WindowPeek
 from kali_ux.platform.gtk import load_gtk3
@@ -119,9 +122,26 @@ def main(argv=None):
             signal.signal(signal.SIGHUP, reload_config)
         signal.signal(signal.SIGINT, shutdown)
         signal.signal(signal.SIGTERM, shutdown)
+        pid_file = DATA_HOME / "swipeswitch.pid"
+        try:
+            pid_file.parent.mkdir(parents=True, exist_ok=True)
+            pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            os.chmod(pid_file, 0o600)
+        except OSError:
+            pid_file = None
         log.info("SwipeSwitch started; listening to %s (3- and 4-finger gestures)", device)
-        Gtk.main()
-        input_service.stop()
+        try:
+            Gtk.main()
+        finally:
+            input_service.stop()
+            if isinstance(pid_file, Path):
+                try:
+                    if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(
+                        os.getpid()
+                    ):
+                        pid_file.unlink()
+                except OSError:
+                    pass
         return 0
     except Exception as exc:
         log.error("%s", exc)

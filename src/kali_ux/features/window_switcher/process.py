@@ -18,6 +18,7 @@ class SwipeSwitchProcess:
         executable: str = "kali-ux-swipeswitch",
         log_path: Path | None = None,
         *,
+        pid_path: Path | None = None,
         popen: Callable = subprocess.Popen,
         which: Callable = shutil.which,
         fallback_argv: Sequence[str] | None = None,
@@ -25,19 +26,70 @@ class SwipeSwitchProcess:
     ):
         self.executable = executable
         self.log_path = log_path or DATA_HOME / "logs" / "swipeswitch.log"
+        if pid_path is not None:
+            self.pid_path = pid_path
+        elif log_path is not None:
+            self.pid_path = log_path.parent / "swipeswitch.pid"
+        else:
+            self.pid_path = DATA_HOME / "swipeswitch.pid"
         self._popen = popen
         self._which = which
         self._fallback_argv = list(fallback_argv) if fallback_argv else None
         self._env = dict(env) if env is not None else None
         self._process = None
 
+    @staticmethod
+    def _is_swipeswitch_pid(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        cmdline_path = Path(f"/proc/{pid}/cmdline")
+        if cmdline_path.is_file():
+            try:
+                raw = cmdline_path.read_bytes().replace(b"\x00", b" ").decode(
+                    "utf-8", errors="replace"
+                )
+                return "swipeswitch" in raw
+            except OSError:
+                return True
+        return True
+
+    def _external_pid(self) -> int | None:
+        if self._process is not None and self._process.poll() is None:
+            return None
+        if not self.pid_path.is_file():
+            return None
+        try:
+            raw = self.pid_path.read_text(encoding="utf-8", errors="replace").strip()
+            pid = int(raw)
+        except (OSError, ValueError):
+            return None
+        if self._is_swipeswitch_pid(pid):
+            return pid
+        try:
+            self.pid_path.unlink()
+        except OSError:
+            pass
+        return None
+
     @property
-    def running(self) -> bool:
+    def owns_process(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
     @property
+    def running(self) -> bool:
+        return self.owns_process or self._external_pid() is not None
+
+    @property
     def has_process(self) -> bool:
-        return self._process is not None
+        return self._process is not None or self._external_pid() is not None
 
     def start(self) -> tuple[bool, str]:
         if self.running:
@@ -89,35 +141,58 @@ class SwipeSwitchProcess:
 
     def collect_exit_code(self) -> int | None:
         if self._process is None:
-            return None
+            return None if self._external_pid() is not None else 0
         returncode = self._process.poll()
         if returncode is not None:
             self._process = None
         return returncode
 
     def reload(self) -> bool:
-        if not self.running or not hasattr(signal, "SIGHUP"):
+        if not hasattr(signal, "SIGHUP"):
+            return False
+        if self.owns_process:
+            try:
+                self._process.send_signal(signal.SIGHUP)
+                return True
+            except OSError:
+                return False
+        ext = self._external_pid()
+        if ext is None:
             return False
         try:
-            self._process.send_signal(signal.SIGHUP)
+            os.kill(ext, signal.SIGHUP)
             return True
         except OSError:
             return False
 
     def terminate(self) -> bool:
-        if not self.running:
+        if self.owns_process:
+            try:
+                self._process.terminate()
+                return True
+            except OSError:
+                return False
+        ext = self._external_pid()
+        if ext is None:
             return False
         try:
-            self._process.terminate()
+            os.kill(ext, signal.SIGTERM)
             return True
         except OSError:
             return False
 
     def kill(self) -> bool:
-        if not self.running:
+        if self.owns_process:
+            try:
+                self._process.kill()
+                return True
+            except OSError:
+                return False
+        ext = self._external_pid()
+        if ext is None:
             return False
         try:
-            self._process.kill()
+            os.kill(ext, signal.SIGKILL)
             return True
         except OSError:
             return False

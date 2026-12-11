@@ -63,6 +63,12 @@ def build_parser():
     swipe.add_argument("--check", action="store_true", help="Check X11, GTK and touchpad access")
     swipe.add_argument("--debug", action="store_true", help="Enable diagnostic logging")
     swipe.add_argument("--config", help="Use an alternate SwipeSwitch TOML configuration")
+    swipe.add_argument(
+        "--autostart",
+        choices=("on", "off", "status"),
+        default=None,
+        help="Enable, disable, or inspect SwipeSwitch XDG login autostart",
+    )
     sub.add_parser("gui", help="Open the Kali UX GTK3 Control Center")
     return p
 
@@ -86,6 +92,21 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
     if a.command == "swipeswitch":
+        if a.autostart is not None:
+            from kali_ux.features.window_switcher.autostart import (
+                autostart_desktop_path,
+                is_autostart_enabled,
+                set_autostart_enabled,
+            )
+
+            if a.autostart == "status":
+                state = "enabled" if is_autostart_enabled() else "disabled"
+                print(f"SwipeSwitch login autostart: {state} ({autostart_desktop_path()})")
+                return 0
+            enabled = set_autostart_enabled(a.autostart == "on")
+            state = "enabled" if enabled else "disabled"
+            print(f"SwipeSwitch login autostart {state}: {autostart_desktop_path()}")
+            return 0
         from kali_ux.features.window_switcher.engine.__main__ import main as run_switcher
 
         forwarded = []

@@ -2,9 +2,10 @@ from kali_ux.core.config import load_config
 from kali_ux.features.launcher.service import ApplicationLauncher
 
 
-def test_default_config_is_isolated_copy():
-    a = load_config()
-    b = load_config()
+def test_default_config_is_isolated_copy(tmp_path):
+    missing = tmp_path / "missing.json"
+    a = load_config(missing)
+    b = load_config(missing)
     a["features"]["launcher"]["enabled"] = True
     assert b["features"]["launcher"]["enabled"] is False
 

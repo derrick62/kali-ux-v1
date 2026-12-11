@@ -30,6 +30,10 @@ from kali_ux.features.snap_assist.overlay import SnapAssistOverlay
 from kali_ux.features.snap_assist.service import SnapService
 from kali_ux.features.window_peek.service import WindowPeek
 from kali_ux.features.window_switcher.engine.activator import activate_window
+from kali_ux.features.window_switcher.autostart import (
+    is_autostart_enabled,
+    set_autostart_enabled,
+)
 from kali_ux.features.window_switcher.engine.config import (
     Config as SwipeSwitchConfig,
     load_config as load_swipeswitch_config,
@@ -206,6 +210,7 @@ class KaliUXWindow:
         build_diagnostics_page(self)
         build_about_page(self)
         self._apply_feature_preferences()
+        self._set_swipeswitch_button(self.swipeswitch_process.running)
         footer = Gtk.Label(
             label=(
                 "Prototype · X11 / XFCE · Window manager remains xfwm4 · "
@@ -1292,11 +1297,31 @@ class KaliUXWindow:
                 "Status: Running (listening for gestures)" if running else "Status: Stopped"
             )
 
+    def toggle_swipeswitch_autostart(self, widget=None):
+        desired = (
+            bool(widget.get_active())
+            if widget is not None
+            else not is_autostart_enabled()
+        )
+        try:
+            enabled = set_autostart_enabled(desired)
+        except OSError as exc:
+            if widget is not None:
+                widget.set_active(is_autostart_enabled())
+            self.notify(f"Could not update SwipeSwitch startup setting: {exc}")
+            return
+        if enabled:
+            self.notify("SwipeSwitch will start automatically when you log in.")
+        else:
+            self.notify("SwipeSwitch startup launch disabled.")
+
     def _stop_swipeswitch_on_exit(self):
-        self.swipeswitch_process.shutdown(timeout=1.5)
         if self._swipeswitch_poll_id is not None:
             self.GLib.source_remove(self._swipeswitch_poll_id)
             self._swipeswitch_poll_id = None
+        if not self.swipeswitch_process.owns_process or is_autostart_enabled():
+            return
+        self.swipeswitch_process.shutdown(timeout=1.5)
         self._set_swipeswitch_button(False)
 
     def show_diagnostics(self, *_):
