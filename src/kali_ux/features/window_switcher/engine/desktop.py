@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
 
 class DesktopVisibilityManager:
-    def __init__(self, screen, tracker, timestamp=0):
+    def __init__(
+        self,
+        screen,
+        tracker,
+        timestamp: int = 0,
+        timestamp_provider: Callable[[], int] | None = None,
+    ):
         self.screen = screen
         self.tracker = tracker
         self.timestamp = timestamp
+        self._timestamp_provider = timestamp_provider
         self._snapshot: list[int] | None = None
         self._active_xid: int | None = None
+
+    def _timestamp(self) -> int:
+        if self._timestamp_provider is not None:
+            return int(self._timestamp_provider())
+        return self.timestamp
 
     @property
     def has_snapshot(self) -> bool:
@@ -52,15 +65,15 @@ class DesktopVisibilityManager:
                 continue
             try:
                 if window.is_minimized():
-                    window.unminimize(self.timestamp)
+                    window.unminimize(self._timestamp())
                 restored.append(window)
             except Exception:
                 log.exception("Could not restore window %s", xid)
         active = live.get(self._active_xid) if self._active_xid in self._snapshot else None
         if active is not None:
             try:
-                active.unminimize(self.timestamp)
-                active.activate(self.timestamp)
+                active.unminimize(self._timestamp())
+                active.activate(self._timestamp())
             except Exception:
                 log.exception("Could not reactivate previously active window")
         self._snapshot = None

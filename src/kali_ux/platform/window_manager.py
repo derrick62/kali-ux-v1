@@ -63,6 +63,14 @@ class X11WindowManager:
         result = self._run(["wmctrl", "-i", "-a", window_id])
         return result.available and result.returncode == 0
 
+    def unmaximize(self, window_id: str) -> bool:
+        if not _WINDOW_ID.fullmatch(window_id):
+            return False
+        result = self._run(
+            ["wmctrl", "-ir", window_id, "-b", "remove,maximized_vert,maximized_horz"]
+        )
+        return result.available and result.returncode == 0
+
     def set_geometry(self, window_id: str, x: int, y: int, width: int, height: int) -> bool:
         if not _WINDOW_ID.fullmatch(window_id) or width <= 0 or height <= 0:
             return False

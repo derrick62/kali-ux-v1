@@ -6,7 +6,7 @@ import logging
 
 from kali_ux.features.gesture_control.router import GestureActionRouter
 
-from .activator import activate_window
+from .activator import activate_window, x11_timestamp
 from .desktop import DesktopVisibilityManager
 from .gestures import GestureRecognizer
 from .workspaces import WorkspaceManager
@@ -29,8 +29,11 @@ class SwipeSwitchController:
             flick_min_px=config.flick_min_px,
             invert_direction=config.invert_direction,
         )
-        self.desktop = DesktopVisibilityManager(screen, tracker)
-        self.workspaces = WorkspaceManager(screen, wrap=False)
+        ts_provider = lambda: x11_timestamp(self.Gdk)
+        self.desktop = DesktopVisibilityManager(screen, tracker, timestamp_provider=ts_provider)
+        self.workspaces = WorkspaceManager(
+            screen, wrap=config.workspace_wrap, timestamp_provider=ts_provider
+        )
         self.switch_windows = []
         self.selected = 0
         self.action_router = GestureActionRouter()
@@ -68,6 +71,9 @@ class SwipeSwitchController:
         )
         self.tracker.update_config(config)
         self.switcher.update_config(config)
+        if self.task_view is not None and hasattr(self.task_view, "update_config"):
+            self.task_view.update_config(config)
+        self.workspaces.wrap = config.workspace_wrap
 
     def activate_xid(self, xid):
         """Resolve a Task View selection against live windows before activation."""

@@ -1,6 +1,11 @@
 import pytest
 
-from kali_ux.features.window_switcher.engine.config import Config, _default_text, load_config
+from kali_ux.features.window_switcher.engine.config import (
+    Config,
+    _default_text,
+    load_config,
+    save_config,
+)
 
 
 def test_default_swipeswitch_config_enables_on_demand_thumbnails():
@@ -28,3 +33,28 @@ def test_default_swipeswitch_config_is_created_with_private_permissions(tmp_path
     assert config.theme == "auto"
     assert config.monitor == "primary"
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_save_config_persists_atomically_with_private_permissions_and_reloads(tmp_path):
+    path = tmp_path / "swipeswitch" / "config.toml"
+    cfg = Config(
+        invert_direction=True,
+        current_workspace_only=False,
+        workspace_wrap=True,
+        step_px=120,
+        monitor="pointer",
+        use_unaccelerated=True,
+        thumbnails=False,
+    )
+    saved_path = save_config(cfg, path)
+    assert saved_path == path
+    assert path.stat().st_mode & 0o777 == 0o600
+
+    reloaded = load_config(path)
+    assert reloaded.invert_direction is True
+    assert reloaded.current_workspace_only is False
+    assert reloaded.workspace_wrap is True
+    assert reloaded.step_px == 120
+    assert reloaded.monitor == "pointer"
+    assert reloaded.use_unaccelerated is True
+    assert reloaded.thumbnails is False

@@ -1,5 +1,7 @@
 """GTK3 page composition for the Kali UX Control Center."""
 
+from kali_ux.features.snap_assist.diagrams import make_snap_diagram
+
 
 def windows(app):
     page = app._page("Windows", "windows")
@@ -44,7 +46,19 @@ def windows(app):
         "bottom-right",
     ]
     for i, p in enumerate(presets):
-        b = app.Gtk.Button(label=p.replace("-", " ").title())
+        b = app.Gtk.Button()
+        box = app.Gtk.Box(orientation=app.Gtk.Orientation.VERTICAL, spacing=4)
+        box.pack_start(make_snap_diagram(app.Gtk, p, width=36, height=22), False, False, 0)
+        box.pack_start(app.Gtk.Label(label=p.replace("-", " ").title()), False, False, 0)
+        b.add(box)
         b.connect("clicked", lambda _b, preset=p: app.snap_active(preset))
         app._bind_feature_control("snap_assist", b)
         snapgrid.attach(b, i % 4, i // 4, 1, 1)
+    shortcut_row = app.Gtk.Box(spacing=8)
+    page.pack_start(shortcut_row, False, False, 0)
+    app._bind_feature_control(
+        "snap_assist",
+        app._button(shortcut_row, "Bind Super+Arrow shortcuts", app.bind_snap_shortcuts),
+    )
+    app.snap_suggestions = app.Gtk.Box(orientation=app.Gtk.Orientation.VERTICAL, spacing=6)
+    page.pack_start(app.snap_suggestions, False, False, 0)

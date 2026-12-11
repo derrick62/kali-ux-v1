@@ -29,8 +29,24 @@ def productivity(app):
     app._card(
         page,
         "Quick Settings",
-        "Open the existing XFCE settings applications rather than reimplementing system controls.",
+        "Live unprivileged controls and shortcuts to existing XFCE settings applications.",
     )
+    inline_row = app.Gtk.Box(spacing=8)
+    page.pack_start(inline_row, False, False, 0)
+    app.quick_status_label = app.Gtk.Label(label="")
+    app.quick_status_label.set_halign(app.Gtk.Align.START)
+    app.quick_status_label.get_style_context().add_class("muted")
+    inline_row.pack_start(app.quick_status_label, True, True, 0)
+    app._bind_feature_control(
+        "quick_panel", app._button(inline_row, "Toggle Mute", app.toggle_quick_mute)
+    )
+    app._bind_feature_control(
+        "quick_panel", app._button(inline_row, "Toggle Wi-Fi", app.toggle_quick_wifi)
+    )
+    app._bind_feature_control(
+        "quick_panel", app._button(inline_row, "Refresh", app.refresh_quick_status)
+    )
+    app.refresh_quick_status()
     grid = app.Gtk.Grid(column_spacing=8, row_spacing=8)
     page.pack_start(grid, False, False, 0)
     for i, key in enumerate(ACTIONS):

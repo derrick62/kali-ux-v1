@@ -7,7 +7,9 @@ change xfwm4 configuration, or start an input listener automatically.
 from __future__ import annotations
 
 import json
+import os
 import signal
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -22,10 +24,17 @@ from kali_ux.features.clipboard_history.service import ClipboardHistory
 from kali_ux.features.focus_tools.service import FocusLifecycleHandler, FocusMode
 from kali_ux.features.launcher.service import ApplicationLauncher
 from kali_ux.features.layout_memory.service import LayoutMemory
+from kali_ux.features.quick_panel.service import QuickPanelService
+from kali_ux.features.snap_assist.overlay import SnapAssistOverlay
 from kali_ux.features.snap_assist.service import SnapService
 from kali_ux.features.window_peek.service import WindowPeek
 from kali_ux.features.window_switcher.engine.activator import activate_window
-from kali_ux.features.window_switcher.engine.config import load_config as load_swipeswitch_config
+from kali_ux.features.window_switcher.engine.config import (
+    Config as SwipeSwitchConfig,
+    load_config as load_swipeswitch_config,
+    save_config as save_swipeswitch_config,
+)
+from kali_ux.features.window_switcher.engine.listener import detect_touchpad
 from kali_ux.features.window_switcher.engine.task_view import TaskView
 from kali_ux.features.window_switcher.process import SwipeSwitchProcess
 from kali_ux.platform.commands import start_command
@@ -77,7 +86,17 @@ class KaliUXWindow:
             FocusLifecycleHandler(self.focus, owner_name="control_center"),
         )
         self._focus_timer_id = None
-        self.swipeswitch_process = SwipeSwitchProcess()
+        src_root = str(Path(__file__).resolve().parents[2])
+        child_env = os.environ.copy()
+        existing_pp = child_env.get("PYTHONPATH", "")
+        if src_root not in existing_pp.split(os.pathsep):
+            child_env["PYTHONPATH"] = (
+                f"{src_root}{os.pathsep}{existing_pp}" if existing_pp else src_root
+            )
+        self.swipeswitch_process = SwipeSwitchProcess(
+            fallback_argv=[sys.executable, "-m", "kali_ux.features.window_switcher.engine"],
+            env=child_env,
+        )
         self.model.register_lifecycle_handler(
             "window_switcher",
             ProcessLifecycleHandler(
@@ -90,9 +109,11 @@ class KaliUXWindow:
         self._swipeswitch_stop_deadline = None
         self._swipeswitch_stop_requested = False
         self.swipeswitch_button = None
+        self.swipeswitch_config = load_swipeswitch_config()
         self.layouts = LayoutMemory()
         self.launcher = ApplicationLauncher()
         self.snap = SnapService()
+        self.quick_panel = QuickPanelService()
         if application is not None:
             self.window = Gtk.ApplicationWindow(
                 application=application, title="Kali UX · Desktop Control Center"
@@ -388,11 +409,137 @@ class KaliUXWindow:
     def snap_active(self, preset):
         x, y, w, h = self._screen()
         ok = self.snap.snap_active(preset, w, h, x, y)
+        if ok:
+            self._render_snap_suggestions(preset, x, y, w, h)
+            self.notify(f"Snapped active window ({preset}).")
+        else:
+            self.notify(
+                "Snap failed. Check that wmctrl is installed and an active X11 window exists."
+            )
+
+    def snap_target_window(self, window_id, preset, label=None, *, show_overlay=True):
+        x, y, w, h = self._screen()
+        ok = self.snap.snap_window(window_id, preset, w, h, x, y)
+        if ok:
+            self.snap.window_service.activate(window_id)
+            self._render_snap_suggestions(preset, x, y, w, h, exclude_window_id=window_id)
+            target = label or window_id
+            self.notify(f"Snapped {target} ({preset}).")
+            if show_overlay:
+                self._show_snap_assist_overlay(preset, (x, y, w, h), exclude_xid=int(window_id, 16))
+        else:
+            self.notify("Could not snap that window; check wmctrl and window state.")
+
+    def _show_snap_assist_overlay(self, preset, work_area, exclude_xid=None):
+        candidates = [
+            win
+            for win in self._window_objects()
+            if exclude_xid is None or int(win.get_xid()) != exclude_xid
+        ]
+        if not candidates:
+            return
+        if not hasattr(self, "snap_overlay"):
+            def _on_pick(xid, target_preset, wa):
+                self.snap.snap_window(hex(xid), target_preset, wa[2], wa[3], wa[0], wa[1])
+                screen = self.Wnck.Screen.get_default()
+                if screen is not None:
+                    screen.force_update()
+                    live = next(
+                        (w for w in (screen.get_windows() or []) if int(w.get_xid()) == xid),
+                        None,
+                    )
+                    if live is not None:
+                        activate_window(live, self.Gdk)
+
+            self.snap_overlay = SnapAssistOverlay(
+                self.Gtk,
+                self.Gdk,
+                self.swipeswitch_config,
+                _on_pick,
+                thumbnails_enabled=bool(self.swipeswitch_config.thumbnails),
+            )
+        self.snap_overlay.show(preset, candidates, work_area)
+
+    def bind_snap_shortcuts(self):
+        bindings = {
+            "<Super>Left": "kali-ux snap left",
+            "<Super>Right": "kali-ux snap right",
+            "<Super>Up": "kali-ux snap top",
+            "<Super>Down": "kali-ux snap bottom",
+        }
+        existing = self.controller.shortcuts.xfce_bindings()
+        conflicts = [
+            f"{accel} ({existing[prop]})"
+            for accel in bindings
+            for prop in existing
+            if prop.lower().endswith(f"/{accel.lower()}") and "kali-ux snap" not in existing[prop]
+        ]
+        if conflicts:
+            self.notify(
+                "Skipped binding because XFCE already uses: "
+                + ", ".join(conflicts)
+                + ". Remove those in XFCE Keyboard Settings first."
+            )
+            return
+        from kali_ux.platform.commands import run_command
+
+        applied = 0
+        for accel, cmd in bindings.items():
+            res = run_command(
+                [
+                    "xfconf-query",
+                    "-c",
+                    "xfce4-keyboard-shortcuts",
+                    "-p",
+                    f"/commands/custom/{accel}",
+                    "-n",
+                    "-t",
+                    "string",
+                    "-s",
+                    cmd,
+                ]
+            )
+            if res.available and res.returncode == 0:
+                applied += 1
         self.notify(
-            "Snap request sent."
-            if ok
-            else "Snap failed. Check that wmctrl is installed and an active X11 window exists."
+            f"Bound {applied} Super+Arrow shortcuts for Snap Assist."
+            if applied
+            else "Could not bind shortcuts; check xfconf-query."
         )
+
+    def _render_snap_suggestions(self, preset, x, y, w, h, exclude_window_id=None):
+        box = getattr(self, "snap_suggestions", None)
+        if box is None:
+            return
+        for child in box.get_children():
+            box.remove(child)
+        active_id = exclude_window_id or self.snap.window_service.active_window_id()
+        targets, candidates = self.snap.suggest_complementary(
+            preset, exclude_window_id=active_id, limit=4
+        )
+        if not targets or not candidates:
+            box.hide()
+            return
+        primary_target = targets[0]
+        header = self.Gtk.Label(
+            label=f"Fill remaining space ({primary_target.replace('-', ' ').title()}):"
+        )
+        header.set_halign(self.Gtk.Align.START)
+        header.get_style_context().add_class("muted")
+        box.pack_start(header, False, False, 0)
+        row = self.Gtk.Box(spacing=8)
+        for win in candidates:
+            app_name = win.wm_class.split(".")[0] if win.wm_class else win.window_id
+            btn = self.Gtk.Button(label=f"{app_name} → {primary_target.replace('-', ' ').title()}")
+            btn.connect(
+                "clicked",
+                lambda _b, wid=win.window_id, tp=primary_target, nm=app_name: (
+                    self.snap_target_window(wid, tp, nm, show_overlay=False)
+                ),
+            )
+            row.pack_start(btn, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        box.show_all()
 
     def _window_objects(self):
         screen = self.Wnck.Screen.get_default()
@@ -420,26 +567,47 @@ class KaliUXWindow:
                 "clicked",
                 lambda _b, w=win: (self._activate_live_window(w), self.window.present()),
             )
+            xid_hex = hex(int(win.get_xid()))
+            snap_left = self.Gtk.Button(label="Left")
+            snap_left.connect(
+                "clicked",
+                lambda _b, wid=xid_hex, nm=win.get_name() or "Window": (
+                    self.snap_target_window(wid, "left", nm)
+                ),
+            )
+            snap_right = self.Gtk.Button(label="Right")
+            snap_right.connect(
+                "clicked",
+                lambda _b, wid=xid_hex, nm=win.get_name() or "Window": (
+                    self.snap_target_window(wid, "right", nm)
+                ),
+            )
+            self._bind_feature_control("snap_assist", snap_left)
+            self._bind_feature_control("snap_assist", snap_right)
             box.pack_start(label, True, True, 0)
             box.pack_end(activate, False, False, 0)
+            box.pack_end(snap_right, False, False, 0)
+            box.pack_end(snap_left, False, False, 0)
             row.add(box)
             self.window_list.add(row)
         self.window_list.show_all()
 
-    def _activate_live_window(self, selected):
-        xid = int(selected.get_xid())
+    def _activate_live_xid(self, xid):
         screen = self.Wnck.Screen.get_default()
         if screen is None:
             return False
         screen.force_update()
         live = next(
-            (window for window in (screen.get_windows() or []) if int(window.get_xid()) == xid),
+            (window for window in (screen.get_windows() or []) if int(window.get_xid()) == int(xid)),
             None,
         )
         if live is None:
             self.notify("That window has already closed.")
             return False
         return activate_window(live, self.Gdk)
+
+    def _activate_live_window(self, selected):
+        return self._activate_live_xid(int(selected.get_xid()))
 
     def _clipboard_changed(self, clipboard, _event):
         if not hasattr(self, "capture_toggle") or not self.capture_toggle.get_active():
@@ -570,36 +738,18 @@ class KaliUXWindow:
                 self.window_peek = WindowPeek()
             swipeswitch_config = load_swipeswitch_config()
             peek_feature = self.model.get_feature("window_peek")
-            thumbnails_enabled = (
+            swipeswitch_config.thumbnails = (
                 swipeswitch_config.thumbnails
                 and peek_feature["enabled"]
                 and peek_feature["available"]
             )
             if not hasattr(self, "task_view"):
                 self.task_view = TaskView(
-                    self.Gtk,
-                    self.Gdk,
-                    self.Pango,
-                    self._activate_live_window,
-                    preview_callback=(
-                        lambda window: self.window_peek.capture_pixbuf(
-                            window, max_width=300, max_height=170
-                        )
-                    )
-                    if thumbnails_enabled
-                    else None,
-                    GLib=self.GLib,
+                    swipeswitch_config,
+                    self._activate_live_xid,
                 )
             else:
-                self.task_view.preview_callback = (
-                    (
-                        lambda window: self.window_peek.capture_pixbuf(
-                            window, max_width=300, max_height=170
-                        )
-                    )
-                    if thumbnails_enabled
-                    else None
-                )
+                self.task_view.update_config(swipeswitch_config)
             self.task_view.show(self._window_objects())
         except Exception as exc:
             self.notify(f"Task View unavailable: {exc}")
@@ -721,6 +871,30 @@ class KaliUXWindow:
         self.refresh_layouts()
         self.notify("Layout deleted." if deleted else "Select a saved layout to delete.")
 
+    def refresh_quick_status(self):
+        label = getattr(self, "quick_status_label", None)
+        if label is None:
+            return
+        st = self.quick_panel.status()
+        parts = []
+        if st.volume_percent is not None:
+            parts.append(f"Vol: {st.volume_percent}%{' (muted)' if st.muted else ''}")
+        if st.wifi_enabled is not None:
+            parts.append(f"Wi-Fi: {'On' if st.wifi_enabled else 'Off'}")
+        if st.brightness_percent is not None:
+            parts.append(f"Brightness: {st.brightness_percent}%")
+        label.set_text(" · ".join(parts) if parts else "Inline status unavailable")
+
+    def toggle_quick_mute(self):
+        self.quick_panel.toggle_mute()
+        self.refresh_quick_status()
+
+    def toggle_quick_wifi(self):
+        current = self.quick_panel.wifi_status()
+        if current is not None:
+            self.quick_panel.set_wifi(not current)
+        self.refresh_quick_status()
+
     def open_config_folder(self):
         try:
             CONFIG_HOME.mkdir(parents=True, exist_ok=True)
@@ -765,6 +939,114 @@ class KaliUXWindow:
         if self._swipeswitch_poll_id is None:
             self._swipeswitch_poll_id = self.GLib.timeout_add(200, self._poll_swipeswitch)
 
+    def available_touchpad_devices(self):
+        devices = ["auto"]
+        try:
+            detected = detect_touchpad("auto")
+            if detected and detected not in devices:
+                devices.append(detected)
+        except Exception:
+            pass
+        return devices
+
+    def _mark_swipeswitch_dirty(self, dirty: bool):
+        label = getattr(self, "ss_dirty_label", None)
+        if label is not None:
+            label.set_text("Unsaved changes" if dirty else "")
+
+    def restart_swipeswitch(self):
+        if self.swipeswitch_process.running:
+            self.swipeswitch_process.shutdown(timeout=1.5)
+            self._set_swipeswitch_button(False)
+        self.start_swipeswitch()
+
+    def reset_swipeswitch_settings(self):
+        defaults = SwipeSwitchConfig(config_path=self.swipeswitch_config.config_path)
+        self.swipeswitch_config = defaults
+        self.ss_invert.set_active(defaults.invert_direction)
+        self.ss_workspace.set_active(defaults.current_workspace_only)
+        self.ss_wrap.set_active(defaults.workspace_wrap)
+        self.ss_thumbnails.set_active(defaults.thumbnails)
+        self.ss_unaccel.set_active(defaults.use_unaccelerated)
+        self.ss_step.set_value(defaults.step_px)
+        self.ss_threshold.set_value(defaults.show_threshold_px)
+        self.ss_flick.set_value(defaults.flick_min_px)
+        self.ss_timeout.set_value(defaults.gesture_timeout)
+        self.ss_thumb_budget.set_value(defaults.thumb_budget_ms)
+        self.ss_order.set_active(0 if defaults.order == "mru" else 1)
+        self.ss_theme.set_active(["auto", "dark", "light"].index(defaults.theme))
+        self.ss_monitor.set_active(0 if defaults.monitor == "primary" else 1)
+        self.ss_device.set_active(0)
+        self._mark_swipeswitch_dirty(True)
+        self.notify("SwipeSwitch settings reset to defaults. Click Save & reload to apply.")
+
+    def save_swipeswitch_settings(self):
+        cfg = self.swipeswitch_config
+        device = self.ss_device.get_active_text()
+        if device:
+            cfg.touchpad_device = device
+        cfg.invert_direction = bool(self.ss_invert.get_active())
+        cfg.current_workspace_only = bool(self.ss_workspace.get_active())
+        cfg.workspace_wrap = bool(self.ss_wrap.get_active())
+        cfg.thumbnails = bool(self.ss_thumbnails.get_active())
+        cfg.use_unaccelerated = bool(self.ss_unaccel.get_active())
+        cfg.step_px = int(self.ss_step.get_value_as_int())
+        cfg.show_threshold_px = int(self.ss_threshold.get_value_as_int())
+        cfg.flick_min_px = int(self.ss_flick.get_value_as_int())
+        cfg.gesture_timeout = float(self.ss_timeout.get_value())
+        cfg.thumb_budget_ms = int(self.ss_thumb_budget.get_value_as_int())
+        order = self.ss_order.get_active_text()
+        if order in {"mru", "fixed"}:
+            cfg.order = order
+        theme = self.ss_theme.get_active_text()
+        if theme in {"auto", "dark", "light"}:
+            cfg.theme = theme
+        monitor = self.ss_monitor.get_active_text()
+        if monitor in {"primary", "pointer"}:
+            cfg.monitor = monitor
+        try:
+            save_swipeswitch_config(cfg)
+        except (OSError, ValueError) as exc:
+            self.notify(f"Could not save SwipeSwitch config: {exc}")
+            return
+        self._mark_swipeswitch_dirty(False)
+        if self.swipeswitch_process.running and self.swipeswitch_process.reload():
+            self.notify("SwipeSwitch settings saved and reloaded live.")
+        else:
+            self.notify("SwipeSwitch settings saved.")
+
+    def check_swipeswitch_environment(self):
+        caps = self.model.refresh_capabilities()
+        checks = {
+            "x11": bool(caps.get("x11")),
+            "gtk3": bool(caps.get("gtk3")),
+            "libwnck": bool(caps.get("libwnck")),
+            "libinput": bool(caps.get("libinput")),
+            "input_access": bool(caps.get("input_access")),
+        }
+        missing = [k for k, ok in checks.items() if not ok]
+        if not missing:
+            self.notify("Touchpad & X11/GTK3 environment checks passed.")
+        else:
+            self.notify(
+                "Missing SwipeSwitch requirements: "
+                + ", ".join(missing)
+                + ". See Diagnostics for remediation."
+            )
+
+    def show_swipeswitch_log(self):
+        log_path = self.swipeswitch_process.log_path
+        if not log_path.exists():
+            self.notify("No SwipeSwitch log file yet. Start SwipeSwitch first.")
+            return
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            tail = "\n".join(lines[-120:]) or "(Log is empty)"
+        except OSError as exc:
+            self.notify(f"Could not read SwipeSwitch log: {exc}")
+            return
+        self._dialog("SwipeSwitch log (latest)", tail)
+
     def _poll_swipeswitch(self):
         process = self.swipeswitch_process
         if not process.has_process:
@@ -797,6 +1079,10 @@ class KaliUXWindow:
         if self.swipeswitch_button is not None:
             self.swipeswitch_button.set_label(
                 "Stop SwipeSwitch" if running else "Start SwipeSwitch"
+            )
+        if getattr(self, "swipeswitch_status_label", None) is not None:
+            self.swipeswitch_status_label.set_text(
+                "Status: Running (listening for gestures)" if running else "Status: Stopped"
             )
 
     def _stop_swipeswitch_on_exit(self):

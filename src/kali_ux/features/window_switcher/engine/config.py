@@ -15,6 +15,7 @@ DEFAULTS = {
     "flick_min_px": 40,
     "invert_direction": False,
     "current_workspace_only": True,
+    "workspace_wrap": False,
     "order": "mru",
     "gesture_timeout": 3.0,
     "use_unaccelerated": False,
@@ -34,6 +35,7 @@ class Config:
     flick_min_px: int = 40
     invert_direction: bool = False
     current_workspace_only: bool = True
+    workspace_wrap: bool = False
     order: str = "mru"
     gesture_timeout: float = 3.0
     use_unaccelerated: bool = False
@@ -48,6 +50,7 @@ class Config:
         for key in (
             "invert_direction",
             "current_workspace_only",
+            "workspace_wrap",
             "use_unaccelerated",
             "thumbnails",
         ):
@@ -83,13 +86,13 @@ def default_config_path():
     return config_home / "swipeswitch" / "config.toml"
 
 
-def _write_default_config(path: Path) -> None:
+def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=".config-", dir=path.parent)
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(_default_text())
+            stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary_name, path)
@@ -102,6 +105,31 @@ def _write_default_config(path: Path) -> None:
         raise
 
 
+def _write_default_config(path: Path) -> None:
+    _atomic_write(path, _default_text())
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def save_config(cfg: Config, path: Path | str | None = None) -> Path:
+    """Validate and atomically persist a SwipeSwitch Config to TOML (mode 0600)."""
+    cfg.validate()
+    target = Path(path).expanduser() if path else (cfg.config_path or default_config_path())
+    lines = ["# SwipeSwitch configuration (managed by Kali UX)"]
+    for key in DEFAULTS:
+        lines.append(f"{key} = {_toml_value(getattr(cfg, key))}")
+    _atomic_write(target, "\n".join(lines) + "\n")
+    cfg.config_path = target
+    return target
+
+
 def _default_text():
     return """# SwipeSwitch core preview configuration
 touchpad_device = "auto"
@@ -110,6 +138,7 @@ show_threshold_px = 35
 flick_min_px = 40
 invert_direction = false
 current_workspace_only = true
+workspace_wrap = false
 order = "mru"
 gesture_timeout = 3.0
 use_unaccelerated = false

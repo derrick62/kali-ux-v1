@@ -1,69 +1,62 @@
-"""Pre-created GTK3 switcher overlay."""
+"""Polished horizontal GTK3 window switcher for X11."""
+
+from __future__ import annotations
 
 import logging
-import time
 
-from gi.repository import Pango
-
+from .animations import AnimationMixer
+from .cards import CardBuilder
+from .helpers import LayoutEngine, WindowPropertyHelpers
+from .theme import ThemeManager
 from .thumbs import capture_thumbnail
 
 log = logging.getLogger(__name__)
 
-DARK_CSS = """
-window#swipeswitch-overlay {
-    background-color: rgba(12, 15, 22, 0.88);
-}
-.frame {
-    background-color: rgba(28, 33, 45, 0.96);
-    border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 16px;
-    padding: 14px;
-}
-.card {
-    background-color: rgba(255,255,255,0.055);
-    border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 12px;
-    padding: 12px;
-    min-width: 188px;
-    min-height: 150px;
-}
-.card.selected {
-    background-color: rgba(55,112,220,0.24);
-    border: 2px solid #6ea8ff;
-}
-.title { color: #f3f5f8; font-size: 12px; }
-.preview-area { background-color: rgba(4, 7, 12, 0.72); border-radius: 8px; }
-.icon { color: #dce6f5; font-size: 28px; }
-"""
-LIGHT_CSS = """
-window#swipeswitch-overlay { background-color: rgba(25,30,40,0.55); }
-.frame {
-    background-color: rgba(245,247,250,0.98);
-    border: 1px solid #d6dce5;
-    border-radius: 16px;
-    padding: 14px;
-}
-.card {
-    background-color: #fff;
-    border: 1px solid #dce2ea;
-    border-radius: 12px;
-    padding: 12px;
-    min-width: 188px;
-    min-height: 150px;
-}
-.card.selected { background-color: #e5efff; border: 2px solid #2878e8; }
-.title { color: #18202c; font-size: 12px; }
-.preview-area { background-color: rgba(25, 36, 52, 0.10); border-radius: 8px; }
-.icon { color: #315b91; font-size: 28px; }
-"""
+POINTER_GRACE_US = 250_000
+BACKDROP_DOWNSCALE = 4
+
+
+def _gtk_imports():
+    """Return (Gdk, GdkPixbuf, GLib, Gtk, Pango) — raises RuntimeError on failure."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("Pango", "1.0")
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+
+        return Gdk, GdkPixbuf, GLib, Gtk, Pango
+    except (ImportError, ValueError) as exc:
+        raise RuntimeError(f"GTK3 bindings unavailable: {exc}") from exc
+
+
+_Gdk = _GdkPixbuf = _GLib = _Gtk = _Pango = None
+
+
+def _ensure_gtk():
+    global _Gdk, _GdkPixbuf, _GLib, _Gtk, _Pango
+    if _Gtk is None:
+        _Gdk, _GdkPixbuf, _GLib, _Gtk, _Pango = _gtk_imports()
 
 
 class SwitcherOverlay:
-    def __init__(self, Gtk, Gdk, config, GLib=None):
-        self.Gtk, self.Gdk, self.config, self.GLib = Gtk, Gdk, config, GLib
+    """Centered glass-style switcher with large cards and no scrolling."""
+
+    def __init__(self, config):
+        _ensure_gtk()
+        Gtk, Gdk, Pango = _Gtk, _Gdk, _Pango
+
+        self.config = config
+        self.on_select = None
+        self.on_activate = None
+        self.on_close = None
+
+        self._helpers = WindowPropertyHelpers()
+
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_name("swipeswitch-overlay")
-        self.window.set_title("swipeswitch-overlay")
+        self.window.set_title("SwipeSwitch Window Switcher")
         self.window.set_decorated(False)
         self.window.set_keep_above(True)
         self.window.set_skip_taskbar_hint(True)
@@ -72,173 +65,378 @@ class SwitcherOverlay:
         self.window.set_focus_on_map(False)
         self.window.set_type_hint(Gdk.WindowTypeHint.DOCK)
         self.window.set_app_paintable(True)
-        self.window.connect("draw", self._draw_fallback)
-        self.css = Gtk.CssProvider()
-        self.screen = Gdk.Screen.get_default()
-        self._apply_css()
-        self.outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.outer.set_halign(Gtk.Align.CENTER)
-        self.outer.set_valign(Gtk.Align.CENTER)
-        self.frame = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.window.connect("draw", self._draw_backdrop)
+
+        screen = Gdk.Screen.get_default()
+        try:
+            rgba = screen.get_rgba_visual()
+            if rgba is not None:
+                self.window.set_visual(rgba)
+        except Exception:
+            log.debug("RGBA visual unavailable; using default visual")
+
+        self._theme = ThemeManager(config)
+        self._theme.watch_system_changes()
+        self._theme.apply()
+
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.root.set_halign(Gtk.Align.CENTER)
+        self.root.set_valign(Gtk.Align.CENTER)
+        self.frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.frame.get_style_context().add_class("frame")
-        self.scroller = Gtk.ScrolledWindow()
-        self.scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
-        self.scroller.set_shadow_type(Gtk.ShadowType.NONE)
-        self.scroller.add(self.frame)
-        self.outer.pack_start(self.scroller, True, True, 0)
-        self.window.add(self.outer)
-        self.cards, self.windows, self.selected = [], [], 0
-        self.preview_slots = []
-        self.preview_index = 0
-        self.preview_generation = 0
+        self.root.pack_start(self.frame, True, True, 0)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        header.set_valign(Gtk.Align.CENTER)
+        heading_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.heading = Gtk.Label(label="Choose a window")
+        self.heading.set_halign(Gtk.Align.START)
+        self.heading.set_ellipsize(Pango.EllipsizeMode.END)
+        self.heading.set_max_width_chars(60)
+        self.heading.get_style_context().add_class("heading")
+        self.subheading = Gtk.Label(label="Swipe to move between windows")
+        self.subheading.set_halign(Gtk.Align.START)
+        self.subheading.set_ellipsize(Pango.EllipsizeMode.END)
+        self.subheading.set_max_width_chars(72)
+        self.subheading.get_style_context().add_class("subheading")
+        heading_box.pack_start(self.heading, False, False, 0)
+        heading_box.pack_start(self.subheading, False, False, 0)
+        header.pack_start(heading_box, True, True, 0)
+        self.counter = Gtk.Label(label="1 / 1")
+        self.counter.get_style_context().add_class("counter")
+        header.pack_end(self.counter, False, False, 0)
+        self.frame.pack_start(header, False, False, 0)
+
+        self.strip = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=LayoutEngine.compute(None, 0).card_gap,
+        )
+        self.strip.set_halign(Gtk.Align.CENTER)
+        self.frame.pack_start(self.strip, False, False, 0)
+
+        self.footer = Gtk.Label(
+            label="Three-finger swipe to browse  ·  Release to switch"
+        )
+        self.footer.set_halign(Gtk.Align.END)
+        self.footer.get_style_context().add_class("footer")
+        self.frame.pack_start(self.footer, False, False, 0)
+        self.window.add(self.root)
+
+        self.windows: list = []
+        self.selected: int = 0
+        self._card_objs: list = []
+        self._card_cache: dict = {}
+        self._metrics = LayoutEngine.compute(None, 0)
+        self._geo = None
+        self._backdrop = None
+        self._backdrop_sx = self._backdrop_sy = 1.0
+        self._ignore_pointer_until = 0
+        self._thumb_gen = 0
+        self._thumb_source = None
+
+        self._anim = AnimationMixer(
+            self.window, None, _GLib, self._animations_enabled
+        )
+
         self.window.hide()
 
-    def _apply_css(self):
-        theme = self.config.theme
-        if theme == "auto":
-            settings = self.Gtk.Settings.get_default()
-            theme_name = ""
-            prefer_dark = False
-            if settings is not None:
-                try:
-                    theme_name = str(settings.get_property("gtk-theme-name") or "")
-                    prefer_dark = bool(settings.get_property("gtk-application-prefer-dark-theme"))
-                except Exception:
-                    pass
-            theme = "dark" if prefer_dark or "dark" in theme_name.casefold() else "light"
-        css = LIGHT_CSS if theme == "light" else DARK_CSS
-        try:
-            self.css.load_from_data(css.encode())
-            self.Gtk.StyleContext.add_provider_for_screen(
-                self.screen, self.css, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
-        except Exception:
-            log.exception("Could not apply overlay CSS")
-
-    def update_config(self, config):
+    def update_config(self, config) -> None:
         self.config = config
-        self._apply_css()
+        self._theme.update_config(config)
 
-    def _draw_fallback(self, widget, cr):
-        try:
-            if not self.Gdk.Screen.get_default().is_composited():
-                cr.set_source_rgb(0.055, 0.065, 0.09)
-                cr.paint()
-        except Exception:
-            pass
-        return False
-
-    def show(self, windows, selected_index=0):
-        self.windows, self.selected = list(windows), selected_index
+    def show(self, windows, selected_index: int = 0) -> None:
+        self._anim.cancel_all()
+        self._cancel_thumbnails()
+        self.windows = list(windows)
+        self.selected = max(0, min(int(selected_index), max(0, len(self.windows) - 1)))
+        self._geo = LayoutEngine.pick_monitor(_Gdk, self.config).get_geometry()
+        self._metrics = LayoutEngine.compute(self._geo, len(self.windows))
+        self._backdrop = self._capture_blurred_backdrop(self._geo)
         self._rebuild()
+        self._fit_to_monitor(self._geo)
+        self._ignore_pointer_until = _GLib.get_monotonic_time() + POINTER_GRACE_US
+
         self.window.show_all()
         self.window.present()
         self.window.set_keep_above(True)
-        self._center_on_primary()
-        if self.GLib is not None and self.preview_slots:
-            generation = self.preview_generation
-            self.GLib.idle_add(self._capture_next_preview, generation)
+        self._schedule_thumbnails()
+        self._anim.start_fade_in()
 
-    def _center_on_primary(self):
-        try:
-            display = self.Gdk.Display.get_default()
-            monitor = None
-            if display is not None and self.config.monitor == "pointer":
-                seat = display.get_default_seat()
-                pointer = seat.get_pointer() if seat else None
-                if pointer is not None:
-                    _screen, px, py = pointer.get_position()
-                    monitor = display.get_monitor_at_point(px, py)
-            if monitor is None and display is not None:
-                monitor = display.get_primary_monitor() or display.get_monitor(0)
-            if monitor is None:
-                raise RuntimeError("No display monitor is available")
-            geo = monitor.get_geometry()
-            width = min(900, max(420, geo.width - 48))
-            height = min(260, max(190, geo.height - 48))
-            self.window.set_default_size(width, height)
-            self.window.move(geo.x + (geo.width - width) // 2, geo.y + (geo.height - height) // 2)
-        except Exception:
-            self.window.set_position(self.Gtk.WindowPosition.CENTER)
+    def hide(self) -> None:
+        self._anim.cancel_all()
+        self._cancel_thumbnails()
+        self.window.hide()
+        self.window.set_opacity(1.0)
+        self._backdrop = None
 
-    def _rebuild(self):
-        for child in self.frame.get_children():
-            self.frame.remove(child)
-        self.cards = []
-        self.preview_slots = []
-        self.preview_index = 0
-        self.preview_generation += 1
-        for index, window in enumerate(self.windows):
-            card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=8)
-            card.set_halign(self.Gtk.Align.CENTER)
-            context = card.get_style_context()
-            context.add_class("card")
-            if index == self.selected:
-                context.add_class("selected")
-
-            preview = self.Gtk.Image()
-            preview.set_size_request(180, 100)
-            preview.get_style_context().add_class("preview-area")
-            icon = window.get_icon()
-            if icon is not None:
-                preview.set_from_pixbuf(icon)
-                preview.set_pixel_size(48)
-            card.pack_start(preview, True, True, 0)
-            if self.config.thumbnails:
-                self.preview_slots.append((preview, window))
-
-            title = self.Gtk.Label(label=(window.get_name() or "Untitled window")[:54])
-            title.set_ellipsize(Pango.EllipsizeMode.END)
-            title.set_max_width_chars(26)
-            title.get_style_context().add_class("title")
-            card.pack_start(title, False, False, 0)
-            self.frame.pack_start(card, False, False, 0)
-            self.cards.append(card)
-        self.frame.show_all()
-
-    def _capture_next_preview(self, generation):
-        if generation != self.preview_generation or not self.window.get_visible():
-            return False
-        deadline = time.monotonic() + max(1, self.config.thumb_budget_ms) / 1000.0
-        start_index = self.preview_index
-        while self.preview_index < len(self.preview_slots):
-            image, window = self.preview_slots[self.preview_index]
-            self.preview_index += 1
-            try:
-                if not window.is_minimized():
-                    pixbuf = capture_thumbnail(window, self.Gdk, max_width=180, max_height=100)
-                    if pixbuf is not None:
-                        image.set_from_pixbuf(pixbuf)
-            except Exception:
-                log.debug("Window thumbnail capture failed", exc_info=True)
-            if self.preview_index > start_index and time.monotonic() >= deadline:
-                break
-        return self.preview_index < len(self.preview_slots)
-
-    def update_selection(self, selected_index):
-        if not self.cards:
+    def remove_window(self, index: int) -> None:
+        if not 0 <= index < len(self.windows):
             return
-        selected_index %= len(self.cards)
+        del self.windows[index]
+        if not self.windows:
+            self.selected = 0
+        else:
+            if index < self.selected:
+                self.selected -= 1
+            self.selected = max(0, min(self.selected, len(self.windows) - 1))
+        self._metrics = LayoutEngine.compute(self._geo, len(self.windows))
+        self._rebuild()
+        if self._geo is not None:
+            self._fit_to_monitor(self._geo)
+
+    def update_selection(self, selected_index: int, **_kwargs) -> None:
+        if not self._card_objs:
+            return
+        selected_index %= len(self._card_objs)
         if selected_index == self.selected:
             return
-        self.cards[self.selected].get_style_context().remove_class("selected")
+        builder = self._make_builder()
+        builder.apply_state(self._card_objs[self.selected], False)
         self.selected = selected_index
-        self.cards[self.selected].get_style_context().add_class("selected")
-        self._scroll_selected_into_view()
+        builder.apply_state(self._card_objs[self.selected], True)
+        self._refresh_header()
 
-    def _scroll_selected_into_view(self):
-        if not self.cards or not self.scroller.get_realized():
+    def _fit_to_monitor(self, geo) -> None:
+        try:
+            m = self._metrics
+            self.window.set_default_size(geo.width, geo.height)
+            self.window.resize(geo.width, geo.height)
+            self.window.move(geo.x, geo.y)
+            self.frame.set_size_request(m.frame_w, m.frame_h)
+            self.strip.set_margin_start(m.strip_pad_x)
+            self.strip.set_margin_end(m.strip_pad_x)
+            self.strip.set_margin_top(m.strip_pad_y)
+            self.strip.set_margin_bottom(m.strip_pad_y)
+            self.strip.set_spacing(m.card_gap)
+        except Exception:
+            self.window.set_position(_Gtk.WindowPosition.CENTER)
+
+    def _capture_blurred_backdrop(self, geo):
+        try:
+            from PIL import Image, ImageFilter
+
+            root = _Gdk.get_default_root_window()
+            if root is None:
+                return None
+            pixbuf = _Gdk.pixbuf_get_from_window(
+                root, geo.x, geo.y, geo.width, geo.height
+            )
+            if pixbuf is None:
+                return None
+            channels = pixbuf.get_n_channels()
+            mode = "RGBA" if channels == 4 else "RGB"
+            image = Image.frombytes(
+                mode,
+                (geo.width, geo.height),
+                pixbuf.get_pixels(),
+                "raw",
+                mode,
+                pixbuf.get_rowstride(),
+                1,
+            )
+            factor = BACKDROP_DOWNSCALE
+            small = image.reduce(factor).filter(
+                ImageFilter.GaussianBlur(radius=13.0 / factor)
+            )
+            sw, sh = small.size
+            data = _GLib.Bytes.new(small.tobytes())
+            backdrop = _GdkPixbuf.Pixbuf.new_from_bytes(
+                data,
+                _GdkPixbuf.Colorspace.RGB,
+                channels == 4,
+                8,
+                sw,
+                sh,
+                sw * channels,
+            )
+            self._backdrop_sx = geo.width / float(sw)
+            self._backdrop_sy = geo.height / float(sh)
+            return backdrop
+        except Exception as exc:
+            log.debug("Blurred backdrop unavailable: %s", exc)
+            return None
+
+    def _draw_backdrop(self, _widget, cr) -> bool:
+        try:
+            if self._backdrop is not None:
+                cr.save()
+                cr.scale(self._backdrop_sx, self._backdrop_sy)
+                _Gdk.cairo_set_source_pixbuf(cr, self._backdrop, 0, 0)
+                cr.paint_with_alpha(0.72)
+                cr.restore()
+            cr.set_source_rgba(0.025, 0.035, 0.055, 0.38)
+            cr.paint()
+        except Exception:
+            log.debug("Could not draw backdrop", exc_info=True)
+        return False
+
+    def _make_builder(self) -> CardBuilder:
+        return CardBuilder(_Gtk, _Gdk, _Pango, self._metrics, self._helpers)
+
+    def _rebuild(self) -> None:
+        previous = self._card_cache
+        for child in self.strip.get_children():
+            self.strip.remove(child)
+        self._card_cache, self._card_objs = {}, []
+        builder = self._make_builder()
+        size_key = (self._metrics.card_w, self._metrics.card_h)
+
+        for index, window in enumerate(self.windows):
+            key = self._helpers.window_key(window)
+            card = previous.pop(key, None)
+            if card is not None and card.size_key != size_key:
+                card.event_box.destroy()
+                card = None
+            if card is None:
+                card = builder.build(
+                    window,
+                    key,
+                    on_press=self._on_card_press,
+                    on_motion=self._on_card_motion,
+                )
+            card.window = window
+            builder.refresh_content(card, self._thumbnails_enabled())
+            builder.apply_state(card, index == self.selected)
+            self.strip.pack_start(card.event_box, False, False, 0)
+            self._card_cache[key] = card
+            self._card_objs.append(card)
+
+        for stale in previous.values():
+            stale.event_box.destroy()
+
+        self._refresh_header()
+        self.strip.show_all()
+
+    def _refresh_header(self) -> None:
+        count = len(self.windows)
+        h = self._helpers
+        if not count:
+            self.heading.set_text("No windows")
+            self.subheading.set_text("There is nothing to switch to")
+            self.counter.set_text("0 / 0")
+            self.footer.set_text("Release to close")
             return
-        card = self.cards[self.selected]
-        allocation = card.get_allocation()
-        adjustment = self.scroller.get_hadjustment()
-        current = adjustment.get_value()
-        page_size = adjustment.get_page_size()
-        if allocation.x < current:
-            adjustment.set_value(allocation.x)
-        elif allocation.x + allocation.width > current + page_size:
-            adjustment.set_value(allocation.x + allocation.width - page_size)
+        window = self.windows[self.selected]
+        self.heading.set_text(h.window_title(window)[:100])
+        parts = [
+            h.app_name(window),
+            h.workspace_name(window),
+            "Minimized" if h.is_minimized(window) else None,
+            "Needs attention" if h.needs_attention(window) else None,
+        ]
+        self.subheading.set_text(
+            "  ·  ".join(p for p in parts if p) or "Switching to this window"
+        )
+        self.counter.set_text(f"{self.selected + 1} / {count}")
+        action = "restore" if h.is_minimized(window) else "switch"
+        hint = f"Three-finger swipe to browse  ·  Release to {action}"
+        if self.on_close is not None:
+            hint += "  ·  Middle-click to close"
+        self.footer.set_text(hint)
 
-    def hide(self):
-        self.preview_generation += 1
-        self.window.hide()
+    def _schedule_thumbnails(self) -> None:
+        self._cancel_thumbnails()
+        if not self._thumbnails_enabled() or not self._card_objs:
+            return
+        generation = self._thumb_gen
+        queue = sorted(
+            range(len(self._card_objs)),
+            key=lambda i: (abs(i - self.selected), i),
+        )
+
+        def step() -> bool:
+            if generation != self._thumb_gen:
+                return False
+            if queue:
+                idx = queue.pop(0)
+                if idx < len(self._card_objs):
+                    self._refresh_thumbnail(self._card_objs[idx])
+            if queue:
+                return True
+            self._thumb_source = None
+            return False
+
+        self._thumb_source = _GLib.idle_add(
+            step, priority=_GLib.PRIORITY_DEFAULT_IDLE
+        )
+
+    def _cancel_thumbnails(self) -> None:
+        self._thumb_gen += 1
+        if self._thumb_source is not None:
+            _GLib.source_remove(self._thumb_source)
+            self._thumb_source = None
+
+    def _refresh_thumbnail(self, card) -> None:
+        m = self._metrics
+        max_w = max(32, m.pv_w - 8)
+        max_h = max(32, m.pv_h - 4)
+        try:
+            pixbuf = capture_thumbnail(card.window, _Gdk, max_width=max_w, max_height=max_h)
+        except Exception:
+            log.debug("Thumbnail capture failed", exc_info=True)
+            return
+        if pixbuf is None:
+            return
+        card.thumb = self._fit_pixbuf(pixbuf, max_w, max_h)
+        self._make_builder().install_preview(card)
+
+    @staticmethod
+    def _fit_pixbuf(pixbuf, max_w: int, max_h: int):
+        w, h = pixbuf.get_width(), pixbuf.get_height()
+        if w <= max_w and h <= max_h:
+            return pixbuf
+        ratio = min(max_w / float(w), max_h / float(h))
+        scaled = pixbuf.scale_simple(
+            max(1, int(w * ratio)),
+            max(1, int(h * ratio)),
+            _GdkPixbuf.InterpType.BILINEAR,
+        )
+        return scaled or pixbuf
+
+    def _card_index(self, card) -> int:
+        try:
+            return self._card_objs.index(card)
+        except ValueError:
+            return -1
+
+    def _on_card_motion(self, card, _event) -> bool:
+        if self.on_select is None or not getattr(self.config, "hover_select", True):
+            return False
+        if _GLib.get_monotonic_time() < self._ignore_pointer_until:
+            return False
+        index = self._card_index(card)
+        if index >= 0 and index != self.selected:
+            self.update_selection(index)
+            self.on_select(index)
+        return False
+
+    def _on_card_press(self, card, event) -> bool:
+        index = self._card_index(card)
+        if index < 0:
+            return False
+        if event.type != _Gdk.EventType.BUTTON_PRESS:
+            return False
+        if event.button == 1:
+            if self.on_select is not None and index != self.selected:
+                self.update_selection(index)
+                self.on_select(index)
+            if self.on_activate is not None:
+                self.on_activate(index)
+            return True
+        if event.button == 2 and self.on_close is not None:
+            self.on_close(index)
+            return True
+        return False
+
+    def _animations_enabled(self) -> bool:
+        if not getattr(self.config, "animations", True):
+            return False
+        try:
+            return bool(
+                _Gtk.Settings.get_default().get_property("gtk-enable-animations")
+            )
+        except Exception:
+            return True
+
+    def _thumbnails_enabled(self) -> bool:
+        return bool(getattr(self.config, "thumbnails", True))

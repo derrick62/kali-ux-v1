@@ -6,7 +6,7 @@ import os
 import shutil
 import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from kali_ux.core.paths import DATA_HOME
@@ -20,11 +20,15 @@ class SwipeSwitchProcess:
         *,
         popen: Callable = subprocess.Popen,
         which: Callable = shutil.which,
+        fallback_argv: Sequence[str] | None = None,
+        env: dict[str, str] | None = None,
     ):
         self.executable = executable
         self.log_path = log_path or DATA_HOME / "logs" / "swipeswitch.log"
         self._popen = popen
         self._which = which
+        self._fallback_argv = list(fallback_argv) if fallback_argv else None
+        self._env = dict(env) if env is not None else None
         self._process = None
 
     @property
@@ -41,7 +45,11 @@ class SwipeSwitchProcess:
         if self._process is not None:
             self.collect_exit_code()
         executable = self._which(self.executable)
-        if executable is None:
+        if executable is not None:
+            argv = [executable]
+        elif self._fallback_argv is not None:
+            argv = list(self._fallback_argv)
+        else:
             return False, f"Could not find {self.executable}. Install Kali UX first."
 
         output = subprocess.DEVNULL
@@ -56,14 +64,16 @@ class SwipeSwitchProcess:
                 stream.close()
             stream = None
         try:
-            self._process = self._popen(
-                [executable],
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                close_fds=True,
-            )
+            popen_kwargs = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": output,
+                "stderr": subprocess.STDOUT,
+                "start_new_session": True,
+                "close_fds": True,
+            }
+            if self._env is not None:
+                popen_kwargs["env"] = self._env
+            self._process = self._popen(argv, **popen_kwargs)
         except OSError as exc:
             self._process = None
             return False, f"Could not start SwipeSwitch: {exc}"

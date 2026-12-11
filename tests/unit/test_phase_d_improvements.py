@@ -1,6 +1,7 @@
 from kali_ux.core.lifecycle import FeatureLifecycleManager
 from kali_ux.features.focus_tools import service as focus_service
 from kali_ux.features.snap_assist.service import SnapService
+from kali_ux.features.window_switcher.engine import activator
 from kali_ux.platform.commands import CommandResult
 from kali_ux.platform.window_manager import WindowGeometry
 
@@ -92,3 +93,44 @@ def test_snap_service_suggests_complementary_presets_and_snaps_target_window():
 
     assert snap.snap_window("0x2", "right", 1920, 1080) is True
     assert backend.calls[-1] == ("set_geometry", "0x2", 960, 0, 960, 1080)
+
+
+def test_activate_window_prefers_nonzero_timestamp_and_wmctrl_over_zero(monkeypatch):
+    class FakeWindow:
+        def __init__(self):
+            self.activated_with = []
+            self.unminimized_with = []
+
+        def is_minimized(self):
+            return True
+
+        def unminimize(self, ts):
+            self.unminimized_with.append(ts)
+
+        def activate(self, ts):
+            self.activated_with.append(ts)
+
+        def get_xid(self):
+            return 0x1234
+
+    class FakeGdk:
+        CURRENT_TIME = 0
+
+    win = FakeWindow()
+    monkeypatch.setattr(activator, "x11_timestamp", lambda _gdk=None: 987654)
+    assert activator.activate_window(win, FakeGdk) is True
+    assert win.unminimized_with == [987654]
+    assert win.activated_with == [987654]
+
+    # When timestamp is 0, wmctrl fallback runs before Wnck CURRENT_TIME
+    win2 = FakeWindow()
+    wmctrl_calls = []
+    monkeypatch.setattr(activator, "x11_timestamp", lambda _gdk=None: 0)
+    monkeypatch.setattr(
+        activator.X11WindowManager,
+        "activate",
+        lambda _self, wid: wmctrl_calls.append(wid) or True,
+    )
+    assert activator.activate_window(win2, FakeGdk) is True
+    assert wmctrl_calls == ["0x1234"]
+    assert win2.activated_with == []

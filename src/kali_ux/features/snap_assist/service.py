@@ -84,6 +84,7 @@ class SnapService:
         geometry = self.geometry_for_preset(preset, screen_width, screen_height, x, y)
         if geometry is None:
             return False
+        self.window_service.unmaximize(window_id)
         return self.window_service.set_geometry(window_id, *geometry)
 
     def suggest_complementary(

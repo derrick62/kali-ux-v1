@@ -75,23 +75,11 @@ def main(argv=None):
         from .tracker import WindowTracker
 
         tracker = WindowTracker(screen, cfg)
-        switcher = SwitcherOverlay(Gtk, Gdk, cfg, GLib=GLib)
+        switcher = SwitcherOverlay(cfg)
         controller = SwipeSwitchController(
             screen, tracker, switcher, None, Gdk, cfg, feature_enabled=feature_preferences
         )
-        peek = WindowPeek()
-        task_view = TaskView(
-            Gtk,
-            Gdk,
-            Pango,
-            lambda window: controller.activate_xid(window.get_xid()),
-            preview_callback=(
-                lambda window: peek.capture_pixbuf(window, max_width=300, max_height=170)
-            )
-            if cfg.thumbnails
-            else None,
-            GLib=GLib,
-        )
+        task_view = TaskView(cfg, controller.activate_xid)
         controller.task_view = task_view
 
         input_service = GestureInputService(
@@ -104,17 +92,21 @@ def main(argv=None):
         def reload_config(_signum, _frame):
             try:
                 new_config = load_config(args.config)
-                peek_feature = ControlCenterModel().get_feature("window_peek")
+                control_model = ControlCenterModel()
+                peek_feature = control_model.get_feature("window_peek")
+                overview_feature = control_model.get_feature("window_overview")
                 new_config.thumbnails = (
                     new_config.thumbnails and peek_feature["enabled"] and peek_feature["available"]
                 )
+                controller.update_feature_preferences(
+                    {
+                        "window_overview": overview_feature["enabled"]
+                        and overview_feature["available"],
+                        "window_peek": peek_feature["enabled"] and peek_feature["available"],
+                    }
+                )
                 controller.update_config(new_config)
                 input_service.set_use_unaccelerated(new_config.use_unaccelerated)
-                task_view.preview_callback = (
-                    (lambda window: peek.capture_pixbuf(window, max_width=300, max_height=170))
-                    if new_config.thumbnails
-                    else None
-                )
                 log.info("Configuration reloaded")
             except Exception:
                 log.exception("Config reload failed; retaining current configuration")

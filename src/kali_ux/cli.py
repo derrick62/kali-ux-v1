@@ -9,6 +9,7 @@ from kali_ux import __version__
 from kali_ux.control_center.model import ControlCenterModel
 from kali_ux.core.config import write_default_config
 from kali_ux.diagnostics.report import build_report
+from kali_ux.features.snap_assist.service import PRESETS
 
 
 def build_parser():
@@ -18,6 +19,20 @@ def build_parser():
     sub.add_parser("status", help="Show platform and feature capability report")
     sub.add_parser("init", help="Create a private default configuration")
     sub.add_parser("features", help="List bundled features")
+    sub.add_parser("launcher", help="Open the floating Quick Application Launcher")
+    snap = sub.add_parser("snap", help="Snap the active window or open Snap Layout Picker")
+    snap.add_argument(
+        "preset",
+        nargs="?",
+        default=None,
+        choices=tuple(PRESETS),
+        help="Target snap region (omit to open the visual Snap Layout Picker)",
+    )
+    snap.add_argument(
+        "--no-assist",
+        action="store_true",
+        help="Snap without opening the floating Snap Assist picker",
+    )
     swipe = sub.add_parser("swipeswitch", help="Start or check the SwipeSwitch X11/GTK3 interface")
     swipe.add_argument("--check", action="store_true", help="Check X11, GTK and touchpad access")
     swipe.add_argument("--debug", action="store_true", help="Enable diagnostic logging")
@@ -55,6 +70,14 @@ def main(argv: list[str] | None = None) -> int:
         if a.config:
             forwarded.extend(("--config", a.config))
         return run_switcher(forwarded)
+    if a.command == "launcher":
+        from kali_ux.features.launcher.popup import run_launcher_popup
+
+        return run_launcher_popup()
+    if a.command == "snap":
+        from kali_ux.features.snap_assist.overlay import run_snap_command
+
+        return run_snap_command(a.preset, assist=not a.no_assist)
     if a.command == "gui":
         from kali_ux.ui.app import main as run_gui
 

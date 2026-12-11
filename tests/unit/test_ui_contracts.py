@@ -24,6 +24,8 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         "show_task_view",
         "refresh_windows",
         "snap_active",
+        "snap_target_window",
+        "_render_snap_suggestions",
         "show_gesture_conflicts",
         "show_diagnostics",
         "refresh_diagnostics",
@@ -32,6 +34,12 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         "start_swipeswitch",
         "toggle_swipeswitch",
         "stop_swipeswitch",
+        "restart_swipeswitch",
+        "save_swipeswitch_settings",
+        "reset_swipeswitch_settings",
+        "available_touchpad_devices",
+        "check_swipeswitch_environment",
+        "show_swipeswitch_log",
     }
     assert all(callable(getattr(KaliUXWindow, name, None)) for name in required)
     assert all(

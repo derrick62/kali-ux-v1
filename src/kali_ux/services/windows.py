@@ -96,6 +96,12 @@ class WindowBackend(Protocol):
 
     def activate(self, window_id: str) -> bool: ...
 
+    def unmaximize(self, window_id: str) -> bool:
+        helper = getattr(self._backend, "unmaximize", None)
+        if callable(helper):
+            return bool(helper(window_id))
+        return True
+
     def set_geometry(self, window_id: str, x: int, y: int, width: int, height: int) -> bool: ...
 
     def set_workspace(self, window_id: str, desktop: int) -> bool: ...
@@ -177,6 +183,12 @@ class WindowService:
 
     def activate(self, window_id: str) -> bool:
         return self._backend.activate(window_id)
+
+    def unmaximize(self, window_id: str) -> bool:
+        helper = getattr(self._backend, "unmaximize", None)
+        if callable(helper):
+            return bool(helper(window_id))
+        return True
 
     def set_geometry(self, window_id: str, x: int, y: int, width: int, height: int) -> bool:
         return self._backend.set_geometry(window_id, x, y, width, height)

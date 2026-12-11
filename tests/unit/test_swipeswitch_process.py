@@ -59,6 +59,28 @@ def test_swipeswitch_process_reports_missing_executable():
     assert "Install Kali UX" in message
 
 
+def test_swipeswitch_process_uses_fallback_argv_when_not_installed(tmp_path):
+    calls = []
+    process = FakeProcess()
+
+    def popen(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return process
+
+    manager = SwipeSwitchProcess(
+        log_path=tmp_path / "swipeswitch.log",
+        popen=popen,
+        which=lambda _name: None,
+        fallback_argv=["/usr/bin/python3", "-m", "kali_ux.features.window_switcher.engine"],
+        env={"PYTHONPATH": "/tmp/src"},
+    )
+    started, _ = manager.start()
+    assert started is True
+    assert calls[0][0] == ["/usr/bin/python3", "-m", "kali_ux.features.window_switcher.engine"]
+    assert calls[0][1]["env"]["PYTHONPATH"] == "/tmp/src"
+    manager.shutdown()
+
+
 def test_swipeswitch_process_shutdown_kills_a_process_that_does_not_exit(tmp_path):
     class StubbornProcess(FakeProcess):
         def terminate(self):
