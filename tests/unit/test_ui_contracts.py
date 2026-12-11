@@ -1,4 +1,6 @@
-from kali_ux.ui.app import KaliUXWindow
+from pathlib import Path
+
+from kali_ux.ui.app import KaliUXWindow, main
 from kali_ux.ui.pages import applications, clipboard, productivity, settings, windows
 
 
@@ -42,3 +44,11 @@ def test_control_center_implements_every_callback_used_by_page_builders():
             (windows, "windows"),
         )
     )
+
+
+def test_control_center_exposes_system_app_integration_hooks():
+    assert callable(getattr(KaliUXWindow, "_detect_design_tokens", None))
+    assert callable(getattr(KaliUXWindow, "_install_accelerators", None))
+    assert callable(main)
+    desktop_entry = Path("packaging/kali-ux.desktop").read_text(encoding="utf-8")
+    assert "StartupWMClass=kali-ux" in desktop_entry

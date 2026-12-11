@@ -7,6 +7,7 @@ change xfwm4 configuration, or start an input listener automatically.
 from __future__ import annotations
 
 import json
+import signal
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from kali_ux.control_center.controller import ControlCenterController
 from kali_ux.control_center.model import ControlCenterModel
 from kali_ux.core.lifecycle import ProcessLifecycleHandler
 from kali_ux.core.paths import CONFIG_HOME
+from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.diagnostics.report import build_report
 from kali_ux.features.clipboard_history.service import ClipboardHistory
 from kali_ux.features.focus_tools.service import FocusLifecycleHandler, FocusMode
@@ -56,8 +58,9 @@ def _gtk():
 
 
 class KaliUXWindow:
-    def __init__(self, Gtk, Gdk, GLib, Pango, Wnck):
+    def __init__(self, Gtk, Gdk, GLib, Pango, Wnck, application=None):
         self.Gtk, self.Gdk, self.GLib, self.Pango, self.Wnck = Gtk, Gdk, GLib, Pango, Wnck
+        self.application = application
         self.model = ControlCenterModel()
         self.controller = ControlCenterController(self.model)
         self.config = self.model.config
@@ -90,13 +93,34 @@ class KaliUXWindow:
         self.layouts = LayoutMemory()
         self.launcher = ApplicationLauncher()
         self.snap = SnapService()
-        self.window = Gtk.Window(title="Kali UX · Desktop Control Center")
+        if application is not None:
+            self.window = Gtk.ApplicationWindow(
+                application=application, title="Kali UX · Desktop Control Center"
+            )
+        else:
+            self.window = Gtk.Window(title="Kali UX · Desktop Control Center")
+        self.window.set_icon_name("preferences-desktop")
+        if hasattr(self.window, "set_wmclass"):
+            self.window.set_wmclass("kali-ux", "Kali UX Control Center")
         self.window.set_default_size(1000, 720)
+        self.window.set_size_request(680, 480)
         self.window.set_border_width(18)
         self.window.connect("destroy", self._on_destroy)
+        self._install_accelerators()
+        self.tokens = self._detect_design_tokens()
         self._style()
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.window.add(root)
+        self.info_bar = Gtk.InfoBar()
+        self.info_bar.set_message_type(Gtk.MessageType.INFO)
+        self.info_bar.set_show_close_button(True)
+        self.info_label = Gtk.Label(label="")
+        self.info_label.set_line_wrap(True)
+        self.info_label.set_halign(Gtk.Align.START)
+        self.info_bar.get_content_area().pack_start(self.info_label, True, True, 0)
+        self.info_bar.connect("response", lambda bar, *_: bar.hide())
+        self.info_bar.set_no_show_all(True)
+        root.pack_start(self.info_bar, False, False, 0)
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         title = Gtk.Label()
         title.set_markup(
@@ -119,14 +143,21 @@ class KaliUXWindow:
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         root.pack_start(content, True, True, 0)
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.stack.set_transition_duration(120)
+        if self.tokens.reduced_motion:
+            self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+            self.stack.set_transition_duration(0)
+        else:
+            self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            self.stack.set_transition_duration(self.tokens.effective_transition_ms)
         self.sidebar = Gtk.StackSidebar()
         self.sidebar.set_stack(self.stack)
         self.sidebar.set_size_request(190, -1)
         self.sidebar.get_style_context().add_class("navigation-sidebar")
         content.pack_start(self.sidebar, False, False, 0)
-        content.pack_start(self.stack, True, True, 0)
+        stack_scroll = Gtk.ScrolledWindow()
+        stack_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        stack_scroll.add(self.stack)
+        content.pack_start(stack_scroll, True, True, 0)
 
         build_home_page(self)
         build_features_page(self)
@@ -153,9 +184,27 @@ class KaliUXWindow:
         self.clipboard_backend = self.Gtk.Clipboard.get(self.Gdk.SELECTION_CLIPBOARD)
         self.clipboard_backend.connect("owner-change", self._clipboard_changed)
 
+    def _detect_design_tokens(self):
+        reduced = False
+        settings = self.Gtk.Settings.get_default()
+        if settings is not None:
+            try:
+                reduced = not bool(settings.get_property("gtk-enable-animations"))
+            except Exception:
+                reduced = False
+        return DesignTokens(reduced_motion=reduced)
+
+    def _install_accelerators(self):
+        accel = self.Gtk.AccelGroup()
+        self.window.add_accel_group(accel)
+        key, mods = self.Gtk.accelerator_parse("<Control>q")
+        if key:
+            accel.connect(key, mods, self.Gtk.AccelFlags.VISIBLE, lambda *_: self.window.close())
+
     def _style(self):
         css = self.Gtk.CssProvider()
-        css.load_from_data(b"""
+        base_css = build_css(self.tokens).encode("utf-8")
+        css.load_from_data(base_css + b"""
             window { background-color: @theme_bg_color; color: @theme_fg_color; }
             stack { background-color: transparent; }
             .navigation-sidebar {
@@ -785,11 +834,16 @@ class KaliUXWindow:
         dialog.run()
         dialog.destroy()
 
-    def notify(self, message):
+    def notify(self, message, *, message_type=None):
+        if getattr(self, "info_bar", None) is not None and getattr(self, "info_label", None) is not None:
+            self.info_bar.set_message_type(message_type or self.Gtk.MessageType.INFO)
+            self.info_label.set_text(str(message))
+            self.info_bar.show()
+            return
         dialog = self.Gtk.MessageDialog(
             transient_for=self.window,
             flags=0,
-            message_type=self.Gtk.MessageType.INFO,
+            message_type=message_type or self.Gtk.MessageType.INFO,
             buttons=self.Gtk.ButtonsType.OK,
             text=message,
         )
@@ -797,8 +851,22 @@ class KaliUXWindow:
         dialog.destroy()
 
 
-def main():
+def main(argv=None):
     Gdk, GLib, Gtk, Pango, Wnck = _gtk()
-    _window = KaliUXWindow(Gtk, Gdk, GLib, Pango, Wnck)
-    Gtk.main()
-    return 0
+    GLib.set_prgname("kali-ux")
+    GLib.set_application_name("Kali UX Control Center")
+    app = Gtk.Application(application_id="org.kali.KaliUX")
+    holder = {"window": None}
+
+    def _on_activate(gtk_app):
+        win = holder["window"]
+        if win is None:
+            win = KaliUXWindow(Gtk, Gdk, GLib, Pango, Wnck, application=gtk_app)
+            holder["window"] = win
+        win.window.present()
+
+    app.connect("activate", _on_activate)
+    if hasattr(GLib, "unix_signal_add"):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, lambda *_: app.quit() or True)
+    return int(app.run(argv if argv is not None else []))

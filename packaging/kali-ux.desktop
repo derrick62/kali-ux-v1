@@ -7,3 +7,4 @@ Icon=preferences-desktop
 Terminal=false
 Categories=Settings;Utility;
 StartupNotify=true
+StartupWMClass=kali-ux
