@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from kali_ux.core.paths import DATA_HOME
@@ -16,10 +17,23 @@ class FocusMode:
         self._previous: str | None = None
         self._created = False
         self.active = False
+        self.started_at: float | None = None
+        self.duration_minutes: int | None = None
         self.recovery_path = recovery_path or DATA_HOME / "focus_recovery.json"
 
+    def remaining_seconds(self) -> int | None:
+        if not self.active or self.started_at is None or self.duration_minutes is None:
+            return None
+        end = self.started_at + self.duration_minutes * 60
+        return max(0, int(end - time.time()))
+
     def _save_recovery(self) -> None:
-        payload = {"previous": self._previous, "created": self._created}
+        payload = {
+            "previous": self._previous,
+            "created": self._created,
+            "started_at": self.started_at,
+            "duration_minutes": self.duration_minutes,
+        }
         try:
             self.recovery_path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(
@@ -79,7 +93,7 @@ class FocusMode:
         self.active = True
         return self.disable()
 
-    def enable(self) -> bool:
+    def enable(self, duration_minutes: int | None = None) -> bool:
         # Repeated enable requests must not replace the original value with True.
         if self.active:
             return True
@@ -110,6 +124,8 @@ class FocusMode:
             self._created = True
             self._previous = None
             self.active = True
+            self.started_at = time.time()
+            self.duration_minutes = duration_minutes
             self._save_recovery()
             return True
         updated = run_command(
@@ -131,6 +147,8 @@ class FocusMode:
         self._previous = previous
         self._created = False
         self.active = True
+        self.started_at = time.time()
+        self.duration_minutes = duration_minutes
         self._save_recovery()
         return True
 
@@ -176,6 +194,8 @@ class FocusMode:
         self.active = False
         self._previous = None
         self._created = False
+        self.started_at = None
+        self.duration_minutes = None
         self._clear_recovery()
         return True
 

@@ -96,6 +96,22 @@ window#snap-preview-outline {
   border: 2px solid rgba(143, 192, 255, 0.85);
   border-radius: 14px;
 }
+window#snap-assist-overlay {
+  background-color: transparent;
+}
+button.snap-assist-card {
+  min-width: 0;
+  min-height: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f5f7fb;
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 8px;
+}
+button.snap-assist-card:hover, button.snap-assist-card.selected {
+  background: rgba(75, 132, 224, 0.24);
+  border-color: #8fc0ff;
+}
 """
 
 LIGHT_CSS = """\
@@ -178,6 +194,22 @@ window#snap-preview-outline {
   background-color: rgba(36, 111, 206, 0.18);
   border: 2px solid rgba(36, 111, 206, 0.85);
   border-radius: 14px;
+}
+window#snap-assist-overlay {
+  background-color: transparent;
+}
+button.snap-assist-card {
+  min-width: 0;
+  min-height: 0;
+  background: rgba(255, 255, 255, 0.92);
+  color: #172235;
+  border: 2px solid #d5deeb;
+  border-radius: 12px;
+  padding: 8px;
+}
+button.snap-assist-card:hover, button.snap-assist-card.selected {
+  background: #e6f0ff;
+  border-color: #246fce;
 }
 """
 

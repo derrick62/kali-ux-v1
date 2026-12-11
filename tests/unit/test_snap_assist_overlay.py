@@ -32,8 +32,42 @@ def test_snap_window_unmaximizes_before_setting_geometry():
     assert snap.snap_window("0x1234", "right", 1920, 1080) is True
     assert calls == [
         ["wmctrl", "-ir", "0x1234", "-b", "remove,maximized_vert,maximized_horz"],
+        ["xprop", "-id", "0x1234", "_NET_FRAME_EXTENTS"],
         ["wmctrl", "-ir", "0x1234", "-e", "0,960,0,960,1080"],
     ]
+
+
+def test_set_geometry_subtracts_net_frame_extents_for_exact_side_by_side_snap():
+    calls = []
+
+    def runner(argv):
+        calls.append(argv)
+        if argv == ["xprop", "-id", "0x1234", "_NET_FRAME_EXTENTS"]:
+            return CommandResult(True, 0, "_NET_FRAME_EXTENTS(CARDINAL) = 4, 4, 28, 4\n")
+        return CommandResult(True, 0)
+
+    manager = X11WindowManager(runner)
+    snap = SnapService(manager)
+    assert snap.snap_window("0x1234", "left", 1920, 1052, 0, 28) is True
+    # 960 - 4 - 4 = 952 client width; 1052 - 28 - 4 = 1020 client height
+    assert calls[-1] == ["wmctrl", "-ir", "0x1234", "-e", "0,0,28,952,1020"]
+
+
+def test_snap_active_subtracts_net_frame_extents_when_xprop_available():
+    calls = []
+
+    def runner(argv):
+        calls.append(argv)
+        if argv == ["xprop", "-root", "_NET_ACTIVE_WINDOW"]:
+            return CommandResult(True, 0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x5678\n")
+        if argv == ["xprop", "-id", "0x00005678", "_NET_FRAME_EXTENTS"]:
+            return CommandResult(True, 0, "_NET_FRAME_EXTENTS(CARDINAL) = 2, 2, 26, 2\n")
+        return CommandResult(True, 0)
+
+    manager = X11WindowManager(runner)
+    snap = SnapService(manager)
+    assert snap.snap_active("right", 1920, 1052, 0, 28) is True
+    assert calls[-1] == ["wmctrl", "-ir", "0x00005678", "-e", "0,960,28,956,1024"]
 
 
 def test_cli_snap_subcommand_parses_and_dispatches(monkeypatch):

@@ -202,4 +202,17 @@ class ApplicationLauncher:
         result = start_command(["gio", "launch", entry.path])
         if result.started:
             self.record_launch(entry)
-        return result.started
+            return True
+        if entry.terminal:
+            clean_cmd = " ".join(
+                tok for tok in entry.command.split() if not tok.startswith("%")
+            )
+            if clean_cmd:
+                for term_cmd in (
+                    ["exo-open", "--launch", "TerminalEmulator", clean_cmd],
+                    ["xfce4-terminal", "-e", clean_cmd],
+                ):
+                    if shutil.which(term_cmd[0]) and start_command(term_cmd).started:
+                        self.record_launch(entry)
+                        return True
+        return False

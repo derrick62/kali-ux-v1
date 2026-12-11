@@ -11,9 +11,9 @@ from .thumbs import capture_thumbnail
 
 log = logging.getLogger(__name__)
 
-_Gdk = _Gtk = _Pango = None
+_Gdk = _GLib = _Gtk = _Pango = None
 
-_CHROME_H_FRACTION = 0.18
+_CHROME_H_FRACTION = 0.22
 _CARD_PADDING = 20
 _PREVIEW_ASPECT = 9 / 16
 _CARD_MIN_W = 160
@@ -24,7 +24,7 @@ _MAX_PREFERRED_ROWS = 3
 
 
 def _ensure_gtk():
-    global _Gdk, _Gtk, _Pango
+    global _Gdk, _GLib, _Gtk, _Pango
     if _Gtk is None:
         try:
             import gi
@@ -32,9 +32,9 @@ def _ensure_gtk():
             gi.require_version("Gtk", "3.0")
             gi.require_version("Gdk", "3.0")
             gi.require_version("Pango", "1.0")
-            from gi.repository import Gdk, Gtk, Pango
+            from gi.repository import Gdk, GLib, Gtk, Pango
 
-            _Gdk, _Gtk, _Pango = Gdk, Gtk, Pango
+            _Gdk, _GLib, _Gtk, _Pango = Gdk, GLib, Gtk, Pango
         except (ImportError, ValueError) as exc:
             raise RuntimeError(f"GTK3 bindings unavailable: {exc}") from exc
 
@@ -64,7 +64,7 @@ def _solve_grid(count: int, geo_w: int, geo_h: int):
 
 
 class TaskView:
-    """Full-screen window overview opened by a three-finger swipe up."""
+    """Full-screen window overview with search, workspace filtering, and lazy previews."""
 
     def __init__(self, config, activate_callback):
         _ensure_gtk()
@@ -84,7 +84,7 @@ class TaskView:
         screen = _Gdk.Screen.get_default()
         try:
             rgba = screen.get_rgba_visual()
-            if rgba is not None:
+            if rgba is not None and screen.is_composited():
                 self.window.set_visual(rgba)
         except Exception:
             log.debug("RGBA visual unavailable for TaskView")
@@ -93,13 +93,24 @@ class TaskView:
         self._theme.watch_system_changes()
         self._theme.apply()
 
-        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.root.set_border_width(24)
 
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         heading = Gtk.Label(label="Open windows")
         heading.set_halign(Gtk.Align.START)
         heading.get_style_context().add_class("heading")
-        self.root.pack_start(heading, False, False, 0)
+        header.pack_start(heading, False, False, 0)
+
+        self.workspace_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        header.pack_start(self.workspace_bar, True, True, 0)
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Filter windows…")
+        self.search_entry.set_size_request(240, -1)
+        self.search_entry.connect("search-changed", lambda *_: self._apply_filters())
+        header.pack_end(self.search_entry, False, False, 0)
+        self.root.pack_start(header, False, False, 0)
 
         self.grid = Gtk.FlowBox()
         self.grid.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -113,16 +124,27 @@ class TaskView:
         grid_wrap.pack_start(self.grid, True, True, 0)
         self.root.pack_start(grid_wrap, True, True, 0)
 
-        footer = Gtk.Label(label="Select a window  ·  Esc to close")
+        footer = Gtk.Label(
+            label="Arrow keys + Enter to switch  ·  Type to filter  ·  Esc to close"
+        )
         footer.set_halign(Gtk.Align.END)
         footer.get_style_context().add_class("footer")
         self.root.pack_start(footer, False, False, 0)
 
         self.window.add(self.root)
-
         self.window.connect("key-press-event", self._on_key)
         self.window.connect("delete-event", self._on_delete)
         self.window.connect("focus-out-event", self._on_focus_out)
+
+        self._all_windows: list = []
+        self._filtered_windows: list = []
+        self._cards: list = []
+        self._selected_index = 0
+        self._workspace_filter: str | None = None
+        self._geo = None
+        self._preview_slots: list = []
+        self._preview_gen = 0
+        self._preview_source = None
         self.window.hide()
 
     def update_config(self, config) -> None:
@@ -130,30 +152,85 @@ class TaskView:
         self._theme.update_config(config)
 
     def show(self, windows) -> None:
+        self._cancel_previews()
+        self._all_windows = list(windows)
+        self._workspace_filter = None
+        self.search_entry.set_text("")
         monitor = LayoutEngine.pick_monitor(_Gdk, self.config)
-        geo = monitor.get_geometry()
+        self._geo = monitor.get_geometry()
 
-        count = max(1, len(windows))
-        cols, card_w, pv_w, pv_h = _solve_grid(count, geo.width, geo.height)
+        self.window.set_default_size(self._geo.width, self._geo.height)
+        self.window.resize(self._geo.width, self._geo.height)
+        self.window.move(self._geo.x, self._geo.y)
 
-        self.grid.set_max_children_per_line(cols)
-        self.grid.set_min_children_per_line(cols)
-
-        self.window.set_default_size(geo.width, geo.height)
-        self.window.resize(geo.width, geo.height)
-        self.window.move(geo.x, geo.y)
-
-        for child in self.grid.get_children():
-            self.grid.remove(child)
-
-        for window in windows:
-            self.grid.add(self._make_card(window, card_w, pv_w, pv_h))
-
+        self._rebuild_workspace_bar()
+        self._apply_filters()
         self.window.show_all()
         self.window.present()
 
     def hide(self) -> None:
+        self._cancel_previews()
         self.window.hide()
+
+    def _rebuild_workspace_bar(self) -> None:
+        for child in self.workspace_bar.get_children():
+            self.workspace_bar.remove(child)
+        names = []
+        for win in self._all_windows:
+            ws = self._helpers.workspace_name(win)
+            if ws and ws not in names:
+                names.append(ws)
+        if len(names) < 2:
+            return
+        for label_text, target in [("All", None)] + [(n, n) for n in names]:
+            btn = _Gtk.Button(label=label_text)
+            if self._workspace_filter == target:
+                btn.get_style_context().add_class("suggested-action")
+            btn.connect("clicked", lambda _b, t=target: self._set_workspace_filter(t))
+            self.workspace_bar.pack_start(btn, False, False, 0)
+        self.workspace_bar.show_all()
+
+    def _set_workspace_filter(self, target: str | None) -> None:
+        self._workspace_filter = target
+        self._rebuild_workspace_bar()
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
+        self._cancel_previews()
+        query = self.search_entry.get_text().casefold().strip()
+        h = self._helpers
+        filtered = []
+        for win in self._all_windows:
+            if self._workspace_filter is not None:
+                if h.workspace_name(win) != self._workspace_filter:
+                    continue
+            if query:
+                title = h.window_title(win).casefold()
+                app = (h.app_name(win) or "").casefold()
+                if query not in title and query not in app:
+                    continue
+            filtered.append(win)
+
+        self._filtered_windows = filtered
+        geo = self._geo
+        geo_w = geo.width if geo is not None else 1280
+        geo_h = geo.height if geo is not None else 800
+        count = max(1, len(filtered))
+        cols, card_w, pv_w, pv_h = _solve_grid(count, geo_w, geo_h)
+        self.grid.set_max_children_per_line(cols)
+        self.grid.set_min_children_per_line(cols)
+
+        for child in self.grid.get_children():
+            self.grid.remove(child)
+        self._cards = []
+        self._preview_slots = []
+        for window in filtered:
+            card = self._make_card(window, card_w, pv_w, pv_h)
+            self._cards.append(card)
+            self.grid.add(card)
+        self.grid.show_all()
+        self._select_card(0)
+        self._schedule_previews(pv_w, pv_h)
 
     def _make_card(self, window, card_w: int, pv_w: int, pv_h: int):
         Gtk = _Gtk
@@ -165,23 +242,17 @@ class TaskView:
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.set_size_request(card_w, -1)
 
-        preview = (
-            capture_thumbnail(window, _Gdk, max_width=pv_w, max_height=pv_h)
-            if getattr(self.config, "thumbnails", True)
-            else None
-        )
-        if preview is not None:
-            image = Gtk.Image.new_from_pixbuf(preview)
-            image.set_halign(Gtk.Align.CENTER)
-            image.get_style_context().add_class("task-preview")
-            content.pack_start(image, True, True, 0)
-        else:
-            icon = h.safe(window.get_icon)
-            if icon is not None:
-                image = Gtk.Image.new_from_pixbuf(icon)
-                image.set_pixel_size(48)
-                image.set_halign(Gtk.Align.CENTER)
-                content.pack_start(image, True, True, 0)
+        image = Gtk.Image()
+        image.set_size_request(pv_w, pv_h)
+        image.set_halign(Gtk.Align.CENTER)
+        image.get_style_context().add_class("task-preview")
+        icon = h.safe(window.get_icon)
+        if icon is not None:
+            image.set_from_pixbuf(icon)
+            image.set_pixel_size(48)
+        content.pack_start(image, True, True, 0)
+        if getattr(self.config, "thumbnails", True):
+            self._preview_slots.append((image, window))
 
         name = h.window_title(window)
         title = Gtk.Label(label=name[:90])
@@ -206,6 +277,48 @@ class TaskView:
         button.connect("clicked", self._on_select, int(window.get_xid()))
         return button
 
+    def _schedule_previews(self, pv_w: int, pv_h: int) -> None:
+        if not self._preview_slots or _GLib is None:
+            return
+        self._preview_gen += 1
+        gen = self._preview_gen
+        slots = list(self._preview_slots)
+
+        def _step() -> bool:
+            if gen != self._preview_gen or not self.window.get_visible():
+                self._preview_source = None
+                return False
+            if not slots:
+                self._preview_source = None
+                return False
+            image, win = slots.pop(0)
+            if not self._helpers.is_minimized(win):
+                pix = capture_thumbnail(win, _Gdk, max_width=pv_w, max_height=pv_h)
+                if pix is not None:
+                    image.set_from_pixbuf(pix)
+            return bool(slots)
+
+        self._preview_source = _GLib.idle_add(_step, priority=_GLib.PRIORITY_DEFAULT_IDLE)
+
+    def _cancel_previews(self) -> None:
+        self._preview_gen += 1
+        if self._preview_source is not None and _GLib is not None:
+            _GLib.source_remove(self._preview_source)
+            self._preview_source = None
+
+    def _select_card(self, index: int) -> None:
+        if not self._cards:
+            return
+        self._selected_index = index % len(self._cards)
+        for i, card in enumerate(self._cards):
+            ctx = card.get_style_context()
+            if i == self._selected_index:
+                ctx.add_class("selected")
+                if not self.search_entry.has_focus():
+                    card.grab_focus()
+            else:
+                ctx.remove_class("selected")
+
     def _on_select(self, _button, xid: int) -> None:
         self.hide()
         self.activate_callback(xid)
@@ -214,6 +327,18 @@ class TaskView:
         if event.keyval == _Gdk.KEY_Escape:
             self.hide()
             return True
+        if event.keyval in (_Gdk.KEY_Right, _Gdk.KEY_Down):
+            self._select_card(self._selected_index + 1)
+            return True
+        if event.keyval in (_Gdk.KEY_Left, _Gdk.KEY_Up):
+            self._select_card(self._selected_index - 1)
+            return True
+        if event.keyval in (_Gdk.KEY_Return, _Gdk.KEY_KP_Enter):
+            if self._cards:
+                self._cards[self._selected_index].clicked()
+            return True
+        if not self.search_entry.has_focus() and event.string and event.string.isprintable():
+            self.search_entry.grab_focus()
         return False
 
     def _on_delete(self, *_args) -> bool:

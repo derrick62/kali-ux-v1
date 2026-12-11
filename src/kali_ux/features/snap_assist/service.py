@@ -70,6 +70,9 @@ class SnapService:
         geometry = self.geometry_for_preset(preset, screen_width, screen_height, x, y)
         if geometry is None:
             return False
+        active_id = self.window_service.active_window_id()
+        if active_id is not None:
+            return self.snap_window(active_id, preset, screen_width, screen_height, x, y)
         return self.window_service.snap_active(*geometry)
 
     def snap_window(

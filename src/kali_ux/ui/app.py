@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -155,6 +156,10 @@ class KaliUXWindow:
         status = Gtk.Button(label="System status")
         status.connect("clicked", self.show_diagnostics)
         header.pack_end(status, False, False, 0)
+        quick_btn = Gtk.Button(label="Quick Panel")
+        quick_btn.connect("clicked", lambda *_: self.open_quick_panel())
+        self._bind_feature_control("quick_panel", quick_btn)
+        header.pack_end(quick_btn, False, False, 0)
         root.pack_start(header, False, False, 0)
         subtitle = Gtk.Label(
             label="A unified set of thoughtful desktop interactions for XFCE on X11."
@@ -487,20 +492,22 @@ class KaliUXWindow:
             )
         self.snap_overlay.show(preset, candidates, work_area)
 
-    def bind_snap_shortcuts(self):
-        bindings = {
-            "<Super>Left": "kali-ux snap left",
-            "<Super>Right": "kali-ux snap right",
-            "<Super>Up": "kali-ux snap top",
-            "<Super>Down": "kali-ux snap bottom",
-            "<Super>z": "kali-ux snap",
-        }
+    def _kali_ux_cli_prefix(self) -> str:
+        installed = shutil.which("kali-ux")
+        if installed:
+            return installed
+        src_root = str(Path(__file__).resolve().parents[2])
+        return f"env PYTHONPATH={src_root} {sys.executable} -m kali_ux"
+
+    def _bind_xfce_shortcuts(self, bindings: dict[str, str], label: str) -> None:
+        prefix = self._kali_ux_cli_prefix()
+        resolved = {accel: f"{prefix} {subcmd}".strip() for accel, subcmd in bindings.items()}
         existing = self.controller.shortcuts.xfce_bindings()
         conflicts = [
             f"{accel} ({existing[prop]})"
-            for accel in bindings
+            for accel, cmd in resolved.items()
             for prop in existing
-            if prop.lower().endswith(f"/{accel.lower()}") and "kali-ux snap" not in existing[prop]
+            if prop.lower().endswith(f"/{accel.lower()}") and "kali_ux" not in existing[prop] and "kali-ux" not in existing[prop]
         ]
         if conflicts:
             self.notify(
@@ -512,7 +519,7 @@ class KaliUXWindow:
         from kali_ux.platform.commands import run_command
 
         applied = 0
-        for accel, cmd in bindings.items():
+        for accel, cmd in resolved.items():
             res = run_command(
                 [
                     "xfconf-query",
@@ -530,10 +537,31 @@ class KaliUXWindow:
             if res.available and res.returncode == 0:
                 applied += 1
         self.notify(
-            f"Bound {applied} Super+Arrow shortcuts for Snap Assist."
+            f"Bound {applied} shortcut(s) for {label}."
             if applied
             else "Could not bind shortcuts; check xfconf-query."
         )
+
+    def bind_snap_shortcuts(self):
+        self._bind_xfce_shortcuts(
+            {
+                "<Super>Left": "snap left",
+                "<Super>Right": "snap right",
+                "<Super>Up": "snap top",
+                "<Super>Down": "snap bottom",
+                "<Super>z": "snap",
+            },
+            "Snap Assist",
+        )
+
+    def bind_launcher_shortcut(self):
+        self._bind_xfce_shortcuts({"<Super>space": "launcher"}, "Quick Launcher")
+
+    def bind_clipboard_shortcut(self):
+        self._bind_xfce_shortcuts({"<Super>v": "clipboard"}, "Clipboard History")
+
+    def bind_quick_panel_shortcut(self):
+        self._bind_xfce_shortcuts({"<Super>a": "panel"}, "Quick Panel")
 
     def _render_snap_suggestions(self, preset, x, y, w, h, exclude_window_id=None):
         box = getattr(self, "snap_suggestions", None)
@@ -707,6 +735,14 @@ class KaliUXWindow:
     def clear_clipboard(self, *, keep_pinned: bool = False):
         self.clipboard.clear(keep_pinned=keep_pinned)
         self.render_clipboard()
+
+    def update_clipboard_exclusions(self):
+        raw = self.clip_exclusions.get_text() if hasattr(self, "clip_exclusions") else ""
+        classes = tuple(part.strip().casefold() for part in raw.split(",") if part.strip())
+        self.clipboard.excluded_classes = classes
+        self.notify(
+            "Updated excluded apps: " + (", ".join(classes) if classes else "none")
+        )
         self.notify("Clipboard history cleared.")
 
     def copy_clipboard(self, text):
@@ -971,6 +1007,18 @@ class KaliUXWindow:
         deleted = self.layouts.delete(name) if name else False
         self.refresh_layouts()
         self.notify("Layout deleted." if deleted else "Select a saved layout to delete.")
+
+    def open_quick_panel(self):
+        from kali_ux.features.quick_panel.popup import QuickPanelPopup
+
+        popup = QuickPanelPopup(
+            self.Gtk,
+            self.Gdk,
+            self.swipeswitch_config,
+            service=self.quick_panel,
+            focus=self.focus,
+        )
+        popup.show()
 
     def refresh_quick_status(self):
         label = getattr(self, "quick_status_label", None)

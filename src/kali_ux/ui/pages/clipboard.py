@@ -18,6 +18,23 @@ def clipboard(app):
     bar.pack_start(app.capture_toggle, False, False, 0)
     app._button(bar, "Clear unpinned", lambda: app.clear_clipboard(keep_pinned=True))
     app._button(bar, "Clear all", app.clear_clipboard)
+    app._bind_feature_control(
+        "clipboard_history",
+        app._button(bar, "Bind Super+V", app.bind_clipboard_shortcut),
+    )
+
+    excl_row = app.Gtk.Box(spacing=8)
+    page.pack_start(excl_row, False, False, 0)
+    excl_row.pack_start(app.Gtk.Label(label="Excluded WM_CLASS:"), False, False, 0)
+    app.clip_exclusions = app.Gtk.Entry()
+    app.clip_exclusions.set_text(", ".join(app.clipboard.excluded_classes))
+    app.clip_exclusions.set_placeholder_text("e.g. keepassxc, 1password, bitwarden")
+    app._bind_feature_control("clipboard_history", app.clip_exclusions)
+    excl_row.pack_start(app.clip_exclusions, True, True, 0)
+    app._bind_feature_control(
+        "clipboard_history",
+        app._button(excl_row, "Apply exclusions", app.update_clipboard_exclusions),
+    )
     app.clip_query = app.Gtk.Entry()
     app.clip_query.set_placeholder_text("Search clipboard history…")
     page.pack_start(app.clip_query, False, False, 0)

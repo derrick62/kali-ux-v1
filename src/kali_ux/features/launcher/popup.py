@@ -69,8 +69,18 @@ class LauncherPopup:
         self._entries = self.launcher.search(self.entry.get_text())[:12]
         for item in self._entries:
             row = self.Gtk.ListBoxRow()
+            outer = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=10)
+            outer.set_border_width(6)
+            if item.icon:
+                if os.path.isabs(item.icon) and os.path.exists(item.icon):
+                    img = self.Gtk.Image.new_from_file(item.icon)
+                else:
+                    img = self.Gtk.Image.new_from_icon_name(
+                        item.icon, self.Gtk.IconSize.DND
+                    )
+                img.set_pixel_size(28)
+                outer.pack_start(img, False, False, 0)
             box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=2)
-            box.set_border_width(6)
             name = self.Gtk.Label(label=item.name)
             name.set_halign(self.Gtk.Align.START)
             name.get_style_context().add_class("title")
@@ -80,7 +90,8 @@ class LauncherPopup:
                 desc.set_halign(self.Gtk.Align.START)
                 desc.get_style_context().add_class("subheading")
                 box.pack_start(desc, False, False, 0)
-            row.add(box)
+            outer.pack_start(box, True, True, 0)
+            row.add(outer)
             self.listbox.add(row)
         self.listbox.show_all()
         first = self.listbox.get_row_at_index(0)

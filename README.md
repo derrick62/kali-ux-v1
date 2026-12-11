@@ -40,6 +40,11 @@ See [`docs/INSTALL.md`](docs/INSTALL.md) for exact dependencies and commands.
 ```bash
 kali-ux init
 kali-ux gui
+kali-ux snap [--watch | --calibrate | <preset>]
+kali-ux launcher
+kali-ux panel
+kali-ux clipboard
+kali-ux focus [--off | --recover]
 ```
 
 Enable the desired feature modules in the Control Center. Clipboard monitoring remains separately opt-in. Start SwipeSwitch explicitly when you want gestures. The Control Center's Gestures page provides a managed Start/Stop button; a process started there is stopped when the Control Center closes. Its log is stored under `$XDG_DATA_HOME/kali-ux/logs/swipeswitch.log`:
@@ -85,6 +90,6 @@ python -m pip install -e '.[dev]'
 ./scripts/check.sh
 ```
 
-The current build-container report is **88 passed, 0 skipped**. Automated checks do not replace manual acceptance on Kali XFCE/X11. See `docs/TESTING.md` for the target desktop matrix.
+The current automated suite reports **142 passed, 0 skipped**. Automated checks do not replace manual acceptance on Kali XFCE/X11. See `docs/TESTING.md` for the target desktop matrix.
 
 The package is still an alpha source/wheel release. A Debian package, signed APT repository, autostart entry and systemd user unit are intentionally not shipped until their lifecycle and user-consent behavior can be tested on the target release.

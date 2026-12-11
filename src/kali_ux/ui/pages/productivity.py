@@ -50,6 +50,9 @@ def productivity(app):
     app._bind_feature_control(
         "quick_panel", app._button(inline_row, "Refresh", app.refresh_quick_status)
     )
+    app._bind_feature_control(
+        "quick_panel", app._button(inline_row, "Bind Super+A", app.bind_quick_panel_shortcut)
+    )
     app.refresh_quick_status()
     grid = app.Gtk.Grid(column_spacing=8, row_spacing=8)
     page.pack_start(grid, False, False, 0)

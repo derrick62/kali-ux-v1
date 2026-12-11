@@ -20,6 +20,22 @@ def build_parser():
     sub.add_parser("init", help="Create a private default configuration")
     sub.add_parser("features", help="List bundled features")
     sub.add_parser("launcher", help="Open the floating Quick Application Launcher")
+    sub.add_parser("panel", help="Open the floating Quick Panel")
+    sub.add_parser("clipboard", help="Open the floating Clipboard History popup")
+    focus = sub.add_parser("focus", help="Enable, disable, or recover Focus Mode (DND)")
+    focus.add_argument(
+        "minutes",
+        nargs="?",
+        type=int,
+        default=None,
+        help="Optional timed focus session duration in minutes (blocks until complete)",
+    )
+    focus.add_argument("--off", action="store_true", help="Restore notifications")
+    focus.add_argument(
+        "--recover",
+        action="store_true",
+        help="Recover Focus Mode state after an unclean exit",
+    )
     snap = sub.add_parser("snap", help="Snap the active window or open Snap Layout Picker")
     snap.add_argument(
         "preset",
@@ -84,6 +100,47 @@ def main(argv: list[str] | None = None) -> int:
         from kali_ux.features.launcher.popup import run_launcher_popup
 
         return run_launcher_popup()
+    if a.command == "panel":
+        from kali_ux.features.quick_panel.popup import run_quick_panel_popup
+
+        return run_quick_panel_popup()
+    if a.command == "clipboard":
+        from kali_ux.features.clipboard_history.popup import run_clipboard_popup
+
+        return run_clipboard_popup()
+    if a.command == "focus":
+        import time
+
+        from kali_ux.features.focus_tools.service import FocusMode
+
+        fm = FocusMode()
+        if a.recover:
+            ok = fm.recover_if_needed()
+            print("Focus Mode recovered." if ok else "Could not recover Focus Mode.")
+            return 0 if ok else 1
+        if a.off:
+            ok = fm.disable()
+            print("Focus Mode disabled." if ok else "No active Focus Mode state to restore.")
+            return 0 if ok else 1
+        if a.minutes is not None and a.minutes <= 0:
+            print("Focus duration must be a positive number of minutes.")
+            return 2
+        ok = fm.enable(duration_minutes=a.minutes)
+        if not ok:
+            print("Could not enable Focus Mode (xfconf-query).")
+            return 1
+        if a.minutes is not None:
+            print(f"Focus Mode enabled for {a.minutes} minute(s) (Ctrl+C to end early)...")
+            try:
+                time.sleep(a.minutes * 60)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                fm.disable()
+            print("Focus session complete. Notifications restored.")
+            return 0
+        print("Focus Mode enabled.")
+        return 0
     if a.command == "snap":
         if a.calibrate:
             from kali_ux.features.snap_assist.hover_watcher import calibrate

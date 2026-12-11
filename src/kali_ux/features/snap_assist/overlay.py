@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import math
 
 from kali_ux.features.snap_assist.diagrams import make_snap_diagram
@@ -64,6 +65,7 @@ class SnapAssistOverlay:
         *,
         on_close=None,
         thumbnails_enabled: bool = True,
+        GLib=None,
     ):
         self.Gtk = Gtk
         self.Gdk = Gdk
@@ -75,7 +77,7 @@ class SnapAssistOverlay:
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_title("Kali UX Snap Assist")
-        self.window.set_name("swipeswitch-task-view")
+        self.window.set_name("snap-assist-overlay")
         self.window.set_decorated(False)
         self.window.set_keep_above(True)
         self.window.set_skip_taskbar_hint(True)
@@ -84,7 +86,7 @@ class SnapAssistOverlay:
         screen = Gdk.Screen.get_default()
         try:
             rgba = screen.get_rgba_visual() if screen is not None else None
-            if rgba is not None:
+            if rgba is not None and screen.is_composited():
                 self.window.set_visual(rgba)
         except Exception:
             log.debug("RGBA visual unavailable for SnapAssistOverlay")
@@ -92,6 +94,7 @@ class SnapAssistOverlay:
         self._theme = ThemeManager(config)
         self._theme.watch_system_changes()
         self._theme.apply()
+        self._ignore_focus_out_until = 0.0
 
         self.frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.frame.get_style_context().add_class("frame")
@@ -109,6 +112,12 @@ class SnapAssistOverlay:
         header.pack_start(title_box, True, True, 0)
 
         self.preset_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        close_btn = Gtk.Button(label="×")
+        close_btn.set_tooltip_text("Dismiss Snap Assist (Esc)")
+        close_btn.get_style_context().add_class("snap-pane")
+        close_btn.set_size_request(28, 28)
+        close_btn.connect("clicked", lambda *_: self.hide())
+        header.pack_end(close_btn, False, False, 0)
         header.pack_end(self.preset_bar, False, False, 0)
         self.frame.pack_start(header, False, False, 0)
 
@@ -139,6 +148,11 @@ class SnapAssistOverlay:
         self._work_area = (0, 0, 1280, 720)
         self._cards: list = []
         self._selected_index = 0
+        self._anim = (
+            AnimationMixer(self.window, None, GLib, lambda: True)
+            if GLib is not None
+            else None
+        )
         self.window.hide()
 
     def show(
@@ -168,8 +182,11 @@ class SnapAssistOverlay:
         self.window.set_default_size(rw, rh)
         self.window.resize(rw, rh)
         self.window.move(rx, ry)
+        self._ignore_focus_out_until = time.monotonic() + 0.35
         self.window.show_all()
         self.window.present()
+        if self._anim is not None:
+            self._anim.start_fade_in()
         self._select_card(0)
         return True
 
@@ -211,16 +228,17 @@ class SnapAssistOverlay:
         for child in self.grid.get_children():
             self.grid.remove(child)
         self._cards = []
-        cols = max(1, min(3, (region_width - 48) // 210))
+        ordered = sorted(windows, key=lambda w: bool(self._helpers.is_minimized(w)))
+        cols = max(1, min(3, (region_width - 48) // 170))
         self.grid.set_max_children_per_line(cols)
-        pv_w = max(140, min(240, (region_width - 72 - 12 * (cols - 1)) // max(1, cols)))
-        pv_h = max(84, round(pv_w * 9 / 16))
+        pv_w = max(110, min(220, (region_width - 72 - 12 * (cols - 1)) // max(1, cols)))
+        pv_h = max(66, round(pv_w * 9 / 16))
         h = self._helpers
 
-        for win in windows[:12]:
+        for win in ordered[:12]:
             btn = self.Gtk.Button()
-            btn.get_style_context().add_class("task-card")
-            box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=8)
+            btn.get_style_context().add_class("snap-assist-card")
+            box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
 
             preview = (
                 capture_thumbnail(win, self.Gdk, max_width=pv_w, max_height=pv_h)
@@ -236,17 +254,31 @@ class SnapAssistOverlay:
                 icon = h.safe(win.get_icon)
                 if icon is not None:
                     img = self.Gtk.Image.new_from_pixbuf(icon)
-                    img.set_pixel_size(44)
+                    img.set_pixel_size(40)
                     img.set_halign(self.Gtk.Align.CENTER)
                     box.pack_start(img, True, True, 0)
 
             name = h.window_title(win)
-            lbl = self.Gtk.Label(label=name[:60])
-            lbl.set_line_wrap(True)
+            meta = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=6)
+            mini_icon = h.safe(win.get_mini_icon) or h.safe(win.get_icon)
+            if mini_icon is not None:
+                small_img = self.Gtk.Image.new_from_pixbuf(
+                    mini_icon.scale_simple(20, 20, 2)
+                    if hasattr(mini_icon, "scale_simple")
+                    else mini_icon
+                )
+                meta.pack_start(small_img, False, False, 0)
+            lbl = self.Gtk.Label(label=name[:48])
             lbl.set_max_width_chars(22)
-            lbl.set_halign(self.Gtk.Align.CENTER)
+            lbl.set_halign(self.Gtk.Align.START)
+            lbl.set_tooltip_text(name)
             lbl.get_style_context().add_class("task-title")
-            box.pack_start(lbl, False, False, 0)
+            meta.pack_start(lbl, True, True, 0)
+            if h.is_minimized(win):
+                badge = self.Gtk.Label(label="Minimized")
+                badge.get_style_context().add_class("subheading")
+                meta.pack_end(badge, False, False, 0)
+            box.pack_start(meta, False, False, 0)
 
             btn.add(box)
             btn.connect("clicked", self._on_card_clicked, int(win.get_xid()))
@@ -291,10 +323,14 @@ class SnapAssistOverlay:
         return True
 
     def _on_focus_out(self, *_args) -> bool:
+        if time.monotonic() < self._ignore_focus_out_until:
+            return False
         self.hide()
         return False
 
     def hide(self) -> None:
+        if self._anim is not None:
+            self._anim.cancel_all()
         self.window.hide()
         if self.on_close is not None:
             self.on_close()
@@ -579,6 +615,7 @@ def _chain_remaining_zones(
     *,
     on_done=None,
     suppress_fn=None,
+    GLib=None,
 ) -> None:
     """Step through remaining template panes sequentially like Windows 11 Snap Assist."""
     if not zones:
@@ -636,6 +673,7 @@ def _chain_remaining_zones(
             used_xids,
             on_done=on_done,
             suppress_fn=suppress_fn,
+            GLib=GLib,
         )
 
     def _on_close() -> None:
@@ -649,6 +687,7 @@ def _chain_remaining_zones(
         _on_pick,
         on_close=_on_close,
         thumbnails_enabled=bool(cfg.thumbnails),
+        GLib=GLib,
     )
     zx, zy, zw, zh = next_geom
     overlay._rebuild_cards(candidates, zw)
@@ -656,8 +695,11 @@ def _chain_remaining_zones(
     overlay.window.set_default_size(max(260, zw - 32), max(220, zh - 32))
     overlay.window.resize(max(260, zw - 32), max(220, zh - 32))
     overlay.window.move(zx + 16, zy + 16)
+    overlay._ignore_focus_out_until = time.monotonic() + 0.35
     overlay.window.show_all()
     overlay.window.present()
+    if overlay._anim is not None:
+        overlay._anim.start_fade_in()
 
 
 def run_snap_command(preset: str | None = None, *, assist: bool = True) -> int:

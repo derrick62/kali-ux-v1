@@ -120,6 +120,61 @@ class LayoutMemory:
     def names(self) -> list[str]:
         return sorted(self._read())
 
+    def capture_snap_group(self, name: str, window_ids: list[str]) -> bool:
+        """Save a named layout containing only the specified snapped window XIDs."""
+        clean_name = self._valid_name(name)
+        if clean_name is None or not window_ids:
+            return False
+        wanted = {wid.lower() for wid in window_ids}
+        windows = self.window_service.list_windows()
+        if windows is None:
+            return False
+        selected = [w for w in windows if w.window_id.lower() in wanted]
+        if not selected:
+            return False
+        snapshot = [
+            {
+                "id": w.window_id,
+                "desktop": w.desktop,
+                "pid": w.pid,
+                "wm_class": w.wm_class,
+                "x": w.x,
+                "y": w.y,
+                "width": w.width,
+                "height": w.height,
+            }
+            for w in selected
+        ]
+        monitors = [
+            {
+                "name": m.name,
+                "x": m.x,
+                "y": m.y,
+                "width": m.width,
+                "height": m.height,
+                "primary": m.primary,
+            }
+            for m in self.window_service.list_monitors()
+        ]
+        data = self._read()
+        data[clean_name] = {
+            "kind": "snap_group",
+            "monitors": monitors,
+            "windows": snapshot,
+        }
+        try:
+            self._write(data)
+        except OSError:
+            return False
+        return True
+
+    def snap_groups(self) -> list[str]:
+        return sorted(
+            k
+            for k, v in self._read().items()
+            if isinstance(v, dict) and v.get("kind") == "snap_group"
+        )
+
     def _scale_factors(self, saved_monitors: list[dict]) -> tuple[float, float]:
         live_monitors = self.window_service.list_monitors()
         if len(saved_monitors) != 1 or len(live_monitors) != 1:
