@@ -56,21 +56,19 @@ All notable project changes are recorded here. This file begins with the foundat
 - Gated feature controls using saved preferences and runtime availability; toggles do not start services or change system settings.
 - Added model/configuration regression tests and updated the development roadmap to put Control Center before SwipeSwitch integration.
 
-## 0.3.0-alpha.6 — Integrated feature realignment
+## 0.3.0-alpha.6 — Integrated suite, Windows 11-style Snap Assist, and Debian package
 
-- Reorganized Control Center page composition into focused `ui/pages/` modules and replaced the hardcoded dark dashboard palette with GTK theme-aware styling.
-- Added a shared `X11WindowManager` adapter used by Snap Assist and Layout Memory; layout restore now checks XID, PID and WM_CLASS before applying geometry and restores workspace when possible.
-- Added a single-owner `GestureInputService`, event fan-out, a single-handler `GestureActionRouter`, read-only detection of competing gesture processes/autostart entries and an explicit device-readability check.
-- Added a supervised SwipeSwitch process lifecycle to the Control Center, including Start/Stop, graceful termination, normal-exit cleanup, runtime preference reload and a private user-data log.
-- Aligned the integrated SwipeSwitch listener with the current public implementation: optional unaccelerated libinput deltas, live-XID activation, incremental four-finger workspace navigation, short-flick handling and config reload updates.
-- Added lazy X11 window thumbnails to the switcher overlay and Task View, monitor-under-pointer placement, horizontal scrolling, keyboard Task View selection and icon fallback.
-- Added timed Focus Mode with restoration of the previous xfconf value or removal of a property created by Kali UX; normal application shutdown attempts cleanup.
-- Improved the launcher with XDG data-directory handling, desktop-entry visibility/TryExec filters, icon/comment/category metadata, keyboard activation and refresh.
-- Added Quick Panel availability checks, Layout Memory snapshot deletion and identity-aware restore.
-- Expanded tests for gesture lifecycle/provider behavior, launcher metadata, window previews, shared window-manager requests and layout identity.
-- Updated architecture, feature inventory, implementation status, installation, testing, security/privacy, roadmap and verification documentation.
-- Automated verification: 88 passed, 0 skipped; Ruff lint and formatting checks passed in the build container.
+- **Milestone 1 contracts & architecture:** Added GTK-free `WindowService` (`services/windows.py`), 5-state `FeatureLifecycleManager` (`core/lifecycle.py`), `EventBus` (`core/events.py`), `ShortcutRegistry` (`services/shortcuts.py`), `NotificationService` (`services/notifications.py`), `DesignTokens` (`design/tokens.py`), and `ControlCenterController` (`control_center/controller.py`), documented in ADRs `0010`–`0012`.
+- **SwipeSwitch `v0.3.7` UI & X11 fixes:** Ported `ThemeManager`, `AnimationMixer`, `LayoutEngine`, cached `Card` strip, and `BACKDROP_DOWNSCALE = 4` blurred desktop backdrop; fixed X11 server timestamp resolution via `GdkX11.x11_get_server_time` (with `wmctrl` fallback); added `workspace_wrap`, live config save/`SIGHUP` reload, and checkout fallback execution in `SwipeSwitchProcess`.
+- **Windows 11-style Snap Assist:** Added 6 screen-adaptive multi-pane Snap Layout templates (`layouts.py`), visual layout diagrams (`diagrams.py`), `SnapLayoutPicker` (`Super+Z` + `1–6`/`1–4` keys), maximize-button `SnapButtonHoverWatcher` (`hover_zone.py`, `hover_watcher.py`), top-center `TopDragBarTracker` (`drag_bar.py`), `SnapPreviewOutline`, sequential multi-zone `SnapAssistOverlay` chaining, `xfwm4` edge-tile watcher (`kali-ux snap --watch`), and `_NET_FRAME_EXTENTS` geometry alignment.
+- **Task View, Launcher, Quick Panel, Clipboard, Focus & Layout Memory:**
+  - Upgraded `TaskView` with live search filtering, workspace filter pills, arrow-key navigation, and lazy idle-tick thumbnails.
+  - Added floating popups: `kali-ux launcher` (with app icons, localization, `Terminal=true` fallback, and frecency), `kali-ux panel` (volume/brightness sliders, mute, Wi-Fi, Bluetooth, Presentation Mode, Power Profile, Focus Mode), and `kali-ux clipboard` (`Win+V` style with pinning and `WM_CLASS` exclusions).
+  - Added timed `kali-ux focus [minutes | --off | --recover]` with crash-safe recovery markers and live Control Center countdown.
+  - Added Layout Memory monitor-topology scaling, multi-instance disambiguation, and Snap Groups (`capture_snap_group()`).
+- **Control Center & Packaging:** Converted to single-instance `Gtk.Application` (`org.kali.KaliUX`) with custom `kali-ux.svg` logo, `SIGINT`/`SIGTERM` cleanup, `InfoBar` feedback, Home onboarding checklist, opt-in XFCE shortcut binders, and Debian `.deb` packaging (`debian/`, `./scripts/build-deb.sh`).
+- **Automated verification:** **145 passed, 0 failed** (`pytest` and `compileall`).
 
 ### Remaining acceptance
 
-The libinput diagnostic listener, real touchpad permissions/coexistence, GTK/XFCE rendering, window-manager geometry, multi-monitor behavior and package lifecycle still require tests on the target Kali desktop. No `.deb`, APT repository, autostart or systemd unit is included.
+Live physical touchpad input/permissions, multi-monitor geometry, compositor edge cases, and `apt install`/`remove` lifecycle still require final manual acceptance on the target Kali XFCE/X11 desktop. No APT repository, autostart entry, or systemd user unit is shipped.
