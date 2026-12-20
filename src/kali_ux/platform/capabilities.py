@@ -75,6 +75,7 @@ def _gesture_device_access() -> bool:
 def detect() -> dict[str, object]:
     session = os.environ.get("XDG_SESSION_TYPE", "unknown")
     desktop = os.environ.get("XDG_CURRENT_DESKTOP", "unknown")
+    desktop_session = os.environ.get("DESKTOP_SESSION", "")
     gtk3, libwnck = _gtk_capabilities()
     gdkx11 = _gdkx11_capability() if gtk3 else False
     input_access = _gesture_device_access()
@@ -84,7 +85,11 @@ def detect() -> dict[str, object]:
         "desktop": desktop,
         "x11": bool(os.environ.get("DISPLAY")) and session.lower() != "wayland",
         "wayland": session.lower() == "wayland",
-        "xfce": "xfce" in desktop.lower(),
+        "xfce": (
+            "xfce" in desktop.lower()
+            or "xfce" in desktop_session.lower()
+            or bool(shutil.which("xfce4-session") or shutil.which("xfwm4"))
+        ),
         "xfwm4": bool(shutil.which("xfwm4")),
         "gtk3": gtk3,
         "libwnck": libwnck,

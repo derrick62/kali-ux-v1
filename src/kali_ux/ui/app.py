@@ -20,7 +20,16 @@ from kali_ux.core.lifecycle import ProcessLifecycleHandler
 from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.diagnostics.report import build_report
-from kali_ux.features.focus_tools.service import FocusLifecycleHandler, FocusMode
+from kali_ux.features.focus_tools.service import (
+    FocusLifecycleHandler,
+    FocusMode,
+    spawn_focus_timer,
+)
+from kali_ux.features.quick_panel.autostart import (
+    QuickPanelTrayProcess,
+    is_panel_tray_autostart_enabled,
+    set_panel_tray_autostart_enabled,
+)
 from kali_ux.features.quick_panel.service import QuickPanelService
 from kali_ux.features.snap_assist.autostart import (
     SnapWatcherProcess,
@@ -67,6 +76,7 @@ class KaliUXWindow:
         self.config = self.model.config
         self._feature_controls = {}
         self.focus = FocusMode()
+        self.focus.sync_from_recovery()
         self.controller.recover_unclean_focus(self.focus)
         self.model.register_lifecycle_handler(
             "focus_tools",
@@ -74,7 +84,10 @@ class KaliUXWindow:
         )
         self._focus_timer_id = None
         self._focus_countdown_id = None
-        self._focus_end_monotonic = None
+        rem = self.focus.remaining_seconds()
+        self._focus_end_monotonic = (
+            time.monotonic() + rem if self.focus.active and rem is not None else None
+        )
         src_root = str(Path(__file__).resolve().parents[2])
         child_env = os.environ.copy()
         existing_pp = child_env.get("PYTHONPATH", "")
@@ -106,6 +119,11 @@ class KaliUXWindow:
         )
         self.snap_watcher_button = None
         self.quick_panel = QuickPanelService()
+        self.panel_tray_process = QuickPanelTrayProcess(
+            fallback_argv=[sys.executable, "-m", "kali_ux", "panel", "--tray"],
+            env=child_env,
+        )
+        self.panel_tray_button = None
         if application is not None:
             self.window = Gtk.ApplicationWindow(
                 application=application, title="Kali UX · Desktop Control Center"
@@ -122,15 +140,63 @@ class KaliUXWindow:
             self.window.set_icon_name("kali-ux")
         if hasattr(self.window, "set_wmclass"):
             self.window.set_wmclass("kali-ux", "Kali UX Control Center")
-        self.window.set_default_size(1000, 720)
-        self.window.set_size_request(680, 480)
-        self.window.set_border_width(18)
+        self.window.set_default_size(960, 680)
+        self.window.set_size_request(720, 480)
+        self.window.set_border_width(0)
         self.window.connect("destroy", self._on_destroy)
         self._install_accelerators()
         self.tokens = self._detect_design_tokens()
         self._style()
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.window.add(root)
+        self._notify_timer_id = None
+
+        shell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.window.add(shell)
+
+        # Left navigation rail
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sidebar_box.get_style_context().add_class("nav-sidebar")
+        sidebar_box.set_size_request(215, -1)
+
+        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        brand.set_border_width(6)
+        brand_icon = (
+            Gtk.Image.new_from_file(str(local_icon))
+            if local_icon.exists()
+            else Gtk.Image.new_from_icon_name("kali-ux", Gtk.IconSize.LARGE_TOOLBAR)
+        )
+        if local_icon.exists():
+            try:
+                from gi.repository import GdkPixbuf
+
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(local_icon), 28, 28, True)
+                brand_icon = Gtk.Image.new_from_pixbuf(pb)
+            except Exception:
+                pass
+        brand_lbl = Gtk.Label()
+        brand_lbl.set_markup('<b>Kali UX</b>\n<span size="small" alpha="65%">Control Center</span>')
+        brand_lbl.set_halign(Gtk.Align.START)
+        brand.pack_start(brand_icon, False, False, 0)
+        brand.pack_start(brand_lbl, True, True, 0)
+        sidebar_box.pack_start(brand, False, False, 0)
+
+        self.nav_list = Gtk.ListBox()
+        self.nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.nav_list.get_style_context().add_class("nav-list")
+        self._nav_rows: dict[str, object] = {}
+        self.nav_list.connect("row-selected", self._on_nav_selected)
+        sidebar_box.pack_start(self.nav_list, True, True, 0)
+
+        quick_btn = Gtk.Button(label="Open Quick Panel")
+        quick_btn.get_style_context().add_class("suggested-action")
+        quick_btn.connect("clicked", lambda *_: self.open_quick_panel())
+        self._bind_feature_control("quick_panel", quick_btn)
+        sidebar_box.pack_end(quick_btn, False, False, 0)
+        shell.pack_start(sidebar_box, False, False, 0)
+
+        # Right content area
+        right_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        shell.pack_start(right_col, True, True, 0)
+
         self.info_bar = Gtk.InfoBar()
         self.info_bar.set_message_type(Gtk.MessageType.INFO)
         self.info_bar.set_show_close_button(True)
@@ -140,32 +206,8 @@ class KaliUXWindow:
         self.info_bar.get_content_area().pack_start(self.info_label, True, True, 0)
         self.info_bar.connect("response", lambda bar, *_: bar.hide())
         self.info_bar.set_no_show_all(True)
-        root.pack_start(self.info_bar, False, False, 0)
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        title = Gtk.Label()
-        title.set_markup(
-            '<span size="xx-large" weight="bold">Kali UX</span>  '
-            '<span alpha="65%">Desktop Control Center</span>'
-        )
-        title.set_halign(Gtk.Align.START)
-        header.pack_start(title, True, True, 0)
-        status = Gtk.Button(label="System status")
-        status.connect("clicked", self.show_diagnostics)
-        header.pack_end(status, False, False, 0)
-        quick_btn = Gtk.Button(label="Quick Panel")
-        quick_btn.connect("clicked", lambda *_: self.open_quick_panel())
-        self._bind_feature_control("quick_panel", quick_btn)
-        header.pack_end(quick_btn, False, False, 0)
-        root.pack_start(header, False, False, 0)
-        subtitle = Gtk.Label(
-            label="SwipeSwitch gesture navigation and clean Snap Assist for XFCE on X11."
-        )
-        subtitle.set_halign(Gtk.Align.START)
-        subtitle.get_style_context().add_class("muted")
-        root.pack_start(subtitle, False, False, 0)
+        right_col.pack_start(self.info_bar, False, False, 0)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        root.pack_start(content, True, True, 0)
         self.stack = Gtk.Stack()
         if self.tokens.reduced_motion:
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -173,15 +215,11 @@ class KaliUXWindow:
         else:
             self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
             self.stack.set_transition_duration(self.tokens.effective_transition_ms)
-        self.sidebar = Gtk.StackSidebar()
-        self.sidebar.set_stack(self.stack)
-        self.sidebar.set_size_request(190, -1)
-        self.sidebar.get_style_context().add_class("navigation-sidebar")
-        content.pack_start(self.sidebar, False, False, 0)
+
         stack_scroll = Gtk.ScrolledWindow()
         stack_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         stack_scroll.add(self.stack)
-        content.pack_start(stack_scroll, True, True, 0)
+        right_col.pack_start(stack_scroll, True, True, 0)
 
         build_gestures_page(self)
         build_windows_page(self)
@@ -191,12 +229,13 @@ class KaliUXWindow:
         self._apply_feature_preferences()
         self._set_swipeswitch_button(self.swipeswitch_process.running)
         self._set_snap_watcher_button(self.snap_watcher_process.running)
-        footer = Gtk.Label(
-            label="X11 / XFCE · Window manager remains xfwm4"
-        )
-        footer.get_style_context().add_class("muted")
-        footer.set_halign(Gtk.Align.START)
-        root.pack_start(footer, False, False, 0)
+        self._set_panel_tray_button(self.panel_tray_process.running)
+        if self.focus.active and self._focus_end_monotonic is not None:
+            self._focus_countdown_id = self.GLib.timeout_add_seconds(
+                1, self._tick_focus_countdown
+            )
+        if "gestures" in self._nav_rows:
+            self.nav_list.select_row(self._nav_rows["gestures"])
         self.window.show_all()
 
     def _detect_design_tokens(self):
@@ -222,15 +261,54 @@ class KaliUXWindow:
         css.load_from_data(base_css + b"""
             window { background-color: @theme_bg_color; color: @theme_fg_color; }
             stack { background-color: transparent; }
-            .navigation-sidebar {
-                background-color: shade(@theme_bg_color, 0.96);
-                border: 1px solid alpha(@theme_fg_color, 0.12);
-                border-radius: 10px;
-                padding: 8px;
+            .nav-sidebar {
+                background-color: shade(@theme_bg_color, 0.94);
+                border-right: 1px solid alpha(@theme_fg_color, 0.10);
+                padding: 14px 10px;
             }
-            .navigation-sidebar list { background-color: transparent; }
-            .navigation-sidebar row { border-radius: 7px; padding: 5px; }
-            button { padding: 8px 12px; border-radius: 8px; }
+            .nav-list { background-color: transparent; }
+            .nav-row {
+                border-radius: 8px;
+                padding: 9px 10px;
+                margin-bottom: 2px;
+            }
+            .page-title { font-size: 20px; font-weight: 700; }
+            .section-title { font-size: 13px; font-weight: 700; margin-top: 6px; }
+            .settings-group {
+                background-color: @theme_base_color;
+                color: @theme_text_color;
+                border: 1px solid alpha(@theme_fg_color, 0.13);
+                border-radius: 12px;
+            }
+            .settings-row {
+                padding: 11px 14px;
+                border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+            }
+            .settings-group row:last-child .settings-row {
+                border-bottom: none;
+            }
+            .status-pill {
+                border-radius: 999px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            .status-running {
+                background-color: rgba(46, 160, 67, 0.18);
+                color: #3fb950;
+                border: 1px solid rgba(46, 160, 67, 0.45);
+            }
+            .status-stopped {
+                background-color: alpha(@theme_fg_color, 0.08);
+                color: alpha(@theme_fg_color, 0.72);
+                border: 1px solid alpha(@theme_fg_color, 0.15);
+            }
+            .status-warn {
+                background-color: rgba(210, 153, 34, 0.18);
+                color: #d29922;
+                border: 1px solid rgba(210, 153, 34, 0.45);
+            }
+            button { padding: 7px 12px; border-radius: 8px; }
             entry, textview, treeview {
                 background-color: @theme_base_color;
                 color: @theme_text_color;
@@ -238,26 +316,128 @@ class KaliUXWindow:
             .panel {
                 background-color: @theme_base_color;
                 color: @theme_text_color;
-                border: 1px solid alpha(@theme_fg_color, 0.14);
+                border: 1px solid alpha(@theme_fg_color, 0.13);
                 border-radius: 12px;
-                padding: 16px;
+                padding: 14px;
             }
-            .muted { color: alpha(@theme_fg_color, 0.72); }
-            .metric { font-size: 24px; font-weight: bold; }
+            .muted { color: alpha(@theme_fg_color, 0.68); }
         """)
         self.Gtk.StyleContext.add_provider_for_screen(
             self.Gdk.Screen.get_default(), css, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-    def _page(self, name, key=None):
-        page = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=12)
-        page.set_border_width(16)
-        page.set_homogeneous(False)
-        self.stack.add_titled(page, key or name.lower().replace(" ", "-"), name)
-        return page
+    def _on_nav_selected(self, _listbox, row):
+        if row is None:
+            return
+        for key, nav_row in self._nav_rows.items():
+            if nav_row is row:
+                self.stack.set_visible_child_name(key)
+                break
+
+    def _page(self, name, key=None, *, icon_name="preferences-system-symbolic", subtitle=None):
+        page_key = key or name.lower().replace(" ", "-")
+        outer = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=0)
+        outer.set_border_width(24)
+        col = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=14)
+        col.set_halign(self.Gtk.Align.CENTER)
+        col.set_size_request(640, -1)
+        outer.pack_start(col, False, False, 0)
+
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
+        title_lbl = self.Gtk.Label(label=name)
+        title_lbl.set_halign(self.Gtk.Align.START)
+        title_lbl.get_style_context().add_class("page-title")
+        header.pack_start(title_lbl, False, False, 0)
+        if subtitle:
+            sub_lbl = self.Gtk.Label(label=subtitle)
+            sub_lbl.set_halign(self.Gtk.Align.START)
+            sub_lbl.set_line_wrap(True)
+            sub_lbl.get_style_context().add_class("muted")
+            header.pack_start(sub_lbl, False, False, 0)
+        col.pack_start(header, False, False, 0)
+
+        self.stack.add_titled(outer, page_key, name)
+
+        nav_row = self.Gtk.ListBoxRow()
+        nav_box = self.Gtk.Box(spacing=10)
+        nav_box.get_style_context().add_class("nav-row")
+        nav_icon = self.Gtk.Image.new_from_icon_name(icon_name, self.Gtk.IconSize.MENU)
+        nav_lbl = self.Gtk.Label(label=name)
+        nav_lbl.set_halign(self.Gtk.Align.START)
+        nav_box.pack_start(nav_icon, False, False, 0)
+        nav_box.pack_start(nav_lbl, True, True, 0)
+        nav_row.add(nav_box)
+        self._nav_rows[page_key] = nav_row
+        self.nav_list.add(nav_row)
+        return col
 
     def show_page(self, key):
         self.stack.set_visible_child_name(key)
+        row = self._nav_rows.get(key)
+        if row is not None:
+            self.nav_list.select_row(row)
+
+    def _group(self, parent, title=None):
+        if title:
+            lbl = self.Gtk.Label(label=title)
+            lbl.set_halign(self.Gtk.Align.START)
+            lbl.get_style_context().add_class("section-title")
+            parent.pack_start(lbl, False, False, 0)
+        lb = self.Gtk.ListBox()
+        lb.set_selection_mode(self.Gtk.SelectionMode.NONE)
+        lb.get_style_context().add_class("settings-group")
+        parent.pack_start(lb, False, False, 0)
+        return lb
+
+    def _row(self, group, title, subtitle=None, control=None):
+        lb_row = self.Gtk.ListBoxRow()
+        box = self.Gtk.Box(spacing=12)
+        box.get_style_context().add_class("settings-row")
+        text_box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=2)
+        t_lbl = self.Gtk.Label(label=title)
+        t_lbl.set_halign(self.Gtk.Align.START)
+        text_box.pack_start(t_lbl, False, False, 0)
+        if subtitle:
+            s_lbl = self.Gtk.Label(label=subtitle)
+            s_lbl.set_halign(self.Gtk.Align.START)
+            s_lbl.set_line_wrap(True)
+            s_lbl.get_style_context().add_class("muted")
+            text_box.pack_start(s_lbl, False, False, 0)
+        box.pack_start(text_box, True, True, 0)
+        if control is not None:
+            control.set_valign(self.Gtk.Align.CENTER)
+            box.pack_end(control, False, False, 0)
+        lb_row.add(box)
+        group.add(lb_row)
+        return box
+
+    def _status_pill(self, text="Stopped", running=False):
+        pill = self.Gtk.Label(label=f"● {text}")
+        pill.set_valign(self.Gtk.Align.CENTER)
+        ctx = pill.get_style_context()
+        ctx.add_class("status-pill")
+        ctx.add_class("status-running" if running else "status-stopped")
+        return pill
+
+    @staticmethod
+    def _update_pill(pill, text, state="stopped"):
+        if pill is None:
+            return
+        pill.set_text(f"● {text}")
+        ctx = pill.get_style_context()
+        ctx.remove_class("status-running")
+        ctx.remove_class("status-stopped")
+        ctx.remove_class("status-warn")
+        ctx.add_class(f"status-{state}")
+
+    @staticmethod
+    def _style_toggle_action(btn, running):
+        if btn is None:
+            return
+        ctx = btn.get_style_context()
+        ctx.remove_class("suggested-action")
+        ctx.remove_class("destructive-action")
+        ctx.add_class("destructive-action" if running else "suggested-action")
 
     def _button(self, parent, label, callback, *args):
         button = self.Gtk.Button(label=label)
@@ -306,6 +486,9 @@ class KaliUXWindow:
             self.notify(str(exc))
             return
         self.config = self.model.config
+        if not enabled and key == "quick_panel" and self.panel_tray_process.running:
+            self.panel_tray_process.stop()
+            self._set_panel_tray_button(False)
         if not enabled and key == "snap_assist" and self.snap_watcher_process.running:
             self.snap_watcher_process.stop()
             self._set_snap_watcher_button(False)
@@ -325,6 +508,8 @@ class KaliUXWindow:
         try:
             self.model.refresh_capabilities()
             self._apply_feature_preferences()
+            if hasattr(self, "render_diagnostics"):
+                self.render_diagnostics()
         except (OSError, ValueError) as exc:
             self.notify(f"Capability refresh failed: {exc}")
             return
@@ -682,12 +867,6 @@ class KaliUXWindow:
             except Exception:
                 pass
             self._quick_panel_popup = None
-        if self.focus.active and not self.focus.disable():
-            import logging
-
-            logging.getLogger(__name__).error(
-                "Kali UX closed while focus mode could not restore the previous XFCE setting"
-            )
         self.Gtk.main_quit()
 
     def _cancel_focus_timer(self):
@@ -705,14 +884,14 @@ class KaliUXWindow:
         if label is None:
             return
         if not self.focus.active:
-            label.set_text("Status: Notifications active")
+            self._update_pill(label, "Notifications active", "stopped")
             return
         if self._focus_end_monotonic is not None:
             remaining = max(0, int(self._focus_end_monotonic - time.monotonic()))
             mins, secs = divmod(remaining, 60)
-            label.set_text(f"Status: Do-Not-Disturb active ({mins:02d}:{secs:02d} remaining)")
+            self._update_pill(label, f"Do Not Disturb ({mins:02d}:{secs:02d})", "running")
         else:
-            label.set_text("Status: Do-Not-Disturb active")
+            self._update_pill(label, "Do Not Disturb active", "running")
 
     def _tick_focus_countdown(self):
         if not self.focus.active or self._focus_end_monotonic is None:
@@ -729,12 +908,13 @@ class KaliUXWindow:
                 "Could not restore the previous notification setting before restarting focus mode."
             )
             return
-        if not self.focus.enable():
+        minutes = self.focus_duration.get_value_as_int()
+        if not self.focus.enable(duration_minutes=minutes):
             self.notify(
                 "Could not enable focus mode; XFCE notification settings may be unavailable."
             )
             return
-        minutes = self.focus_duration.get_value_as_int()
+        spawn_focus_timer(minutes, self.focus.session_id)
         self._focus_end_monotonic = time.monotonic() + minutes * 60
         self._focus_timer_id = self.GLib.timeout_add_seconds(
             minutes * 60, self._finish_focus_session
@@ -1003,10 +1183,12 @@ class KaliUXWindow:
             self.swipeswitch_button.set_label(
                 "Stop SwipeSwitch" if running else "Start SwipeSwitch"
             )
-        if getattr(self, "swipeswitch_status_label", None) is not None:
-            self.swipeswitch_status_label.set_text(
-                "Status: Running (listening for gestures)" if running else "Status: Stopped"
-            )
+            self._style_toggle_action(self.swipeswitch_button, running)
+        self._update_pill(
+            getattr(self, "swipeswitch_status_label", None),
+            "Running" if running else "Stopped",
+            "running" if running else "stopped",
+        )
 
     def toggle_swipeswitch_autostart(self, widget=None):
         desired = (
@@ -1025,6 +1207,47 @@ class KaliUXWindow:
             self.notify("SwipeSwitch will start automatically when you log in.")
         else:
             self.notify("SwipeSwitch startup launch disabled.")
+
+    def toggle_panel_tray(self):
+        if self.panel_tray_process.running:
+            self.panel_tray_process.stop()
+            self._set_panel_tray_button(False)
+            self.notify("Quick Panel icon removed from the Kali panel tray.")
+        else:
+            _ok, msg = self.panel_tray_process.start()
+            self._set_panel_tray_button(self.panel_tray_process.running)
+            self.notify(msg)
+
+    def toggle_panel_tray_autostart(self, widget=None):
+        desired = (
+            bool(widget.get_active())
+            if widget is not None
+            else not is_panel_tray_autostart_enabled()
+        )
+        try:
+            enabled = set_panel_tray_autostart_enabled(desired)
+        except OSError as exc:
+            if widget is not None:
+                widget.set_active(is_panel_tray_autostart_enabled())
+            self.notify(f"Could not update Quick Panel startup setting: {exc}")
+            return
+        self.notify(
+            "Quick Panel icon will appear on your Kali panel when you log in."
+            if enabled
+            else "Quick Panel login tray icon disabled."
+        )
+
+    def _set_panel_tray_button(self, running):
+        if getattr(self, "panel_tray_button", None) is not None:
+            self.panel_tray_button.set_label(
+                "Hide Panel Icon" if running else "Show Panel Icon"
+            )
+            self._style_toggle_action(self.panel_tray_button, running)
+        self._update_pill(
+            getattr(self, "panel_tray_status_label", None),
+            "Active in Kali panel" if running else "Stopped",
+            "running" if running else "stopped",
+        )
 
     def toggle_snap_watcher(self):
         if self.snap_watcher_process.running:
@@ -1060,12 +1283,12 @@ class KaliUXWindow:
             self.snap_watcher_button.set_label(
                 "Stop Edge Watcher" if running else "Start Edge Watcher"
             )
-        if getattr(self, "snap_watcher_status_label", None) is not None:
-            self.snap_watcher_status_label.set_text(
-                "Edge watcher: Running (listening for tiled windows)"
-                if running
-                else "Edge watcher: Stopped"
-            )
+            self._style_toggle_action(self.snap_watcher_button, running)
+        self._update_pill(
+            getattr(self, "snap_watcher_status_label", None),
+            "Running" if running else "Stopped",
+            "running" if running else "stopped",
+        )
 
     def _stop_swipeswitch_on_exit(self):
         if self._swipeswitch_poll_id is not None:
@@ -1104,11 +1327,26 @@ class KaliUXWindow:
         dialog.run()
         dialog.destroy()
 
+    def copy_diagnostics(self):
+        try:
+            report = build_report()
+            cb = self.Gtk.Clipboard.get(self.Gdk.SELECTION_CLIPBOARD)
+            cb.set_text(json.dumps(report, indent=2), -1)
+            self.notify("Diagnostics report copied to clipboard.")
+        except Exception as exc:
+            self.notify(f"Could not copy diagnostics: {exc}")
+
     def notify(self, message, *, message_type=None):
         if getattr(self, "info_bar", None) is not None and getattr(self, "info_label", None) is not None:
+            if getattr(self, "_notify_timer_id", None) is not None:
+                self.GLib.source_remove(self._notify_timer_id)
+                self._notify_timer_id = None
             self.info_bar.set_message_type(message_type or self.Gtk.MessageType.INFO)
             self.info_label.set_text(str(message))
             self.info_bar.show()
+            self._notify_timer_id = self.GLib.timeout_add_seconds(
+                4, lambda: (self.info_bar.hide(), setattr(self, "_notify_timer_id", None), False)[2]
+            )
             return
         dialog = self.Gtk.MessageDialog(
             transient_for=self.window,

@@ -4,12 +4,42 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from kali_ux.core.paths import DATA_HOME
 from kali_ux.platform.commands import run_command
+
+
+def spawn_focus_timer(duration_minutes: int, session_id: str | None = None) -> bool:
+    """Launch a detached background timer that restores notifications when done."""
+    if duration_minutes <= 0:
+        return False
+    exe = shutil.which("kali-ux")
+    argv = (
+        [exe, "focus", "--timer", str(duration_minutes)]
+        if exe
+        else [sys.executable, "-m", "kali_ux", "focus", "--timer", str(duration_minutes)]
+    )
+    if session_id:
+        argv.extend(["--session", session_id])
+    try:
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        return True
+    except OSError:
+        return False
 
 
 class FocusMode:
@@ -19,6 +49,7 @@ class FocusMode:
         self.active = False
         self.started_at: float | None = None
         self.duration_minutes: int | None = None
+        self.session_id: str | None = None
         self.recovery_path = recovery_path or DATA_HOME / "focus_recovery.json"
 
     def remaining_seconds(self) -> int | None:
@@ -33,6 +64,7 @@ class FocusMode:
             "created": self._created,
             "started_at": self.started_at,
             "duration_minutes": self.duration_minutes,
+            "session_id": self.session_id,
         }
         try:
             self.recovery_path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,6 +141,9 @@ class FocusMode:
             if isinstance(data.get("duration_minutes"), int)
             else None
         )
+        self.session_id = (
+            data["session_id"] if isinstance(data.get("session_id"), str) else None
+        )
         self.active = True
         return True
 
@@ -156,6 +191,7 @@ class FocusMode:
             self.active = True
             self.started_at = time.time()
             self.duration_minutes = duration_minutes
+            self.session_id = uuid.uuid4().hex[:12]
             self._save_recovery()
             return True
         updated = run_command(
@@ -179,8 +215,17 @@ class FocusMode:
         self.active = True
         self.started_at = time.time()
         self.duration_minutes = duration_minutes
+        self.session_id = uuid.uuid4().hex[:12]
         self._save_recovery()
         return True
+
+    def disable_if_session(self, session_id: str) -> bool:
+        """Disable Focus Mode only if the active session matches *session_id*."""
+        if not self.active and not self.sync_from_recovery():
+            return False
+        if not self.active or self.session_id != session_id:
+            return False
+        return self.disable()
 
     def disable(self) -> bool:
         current = run_command(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb"])
@@ -226,6 +271,7 @@ class FocusMode:
         self._created = False
         self.started_at = None
         self.duration_minutes = None
+        self.session_id = None
         self._clear_recovery()
         return True
 

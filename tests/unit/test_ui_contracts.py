@@ -16,6 +16,8 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         "toggle_snap_watcher",
         "toggle_snap_autostart",
         "bind_quick_panel_shortcut",
+        "toggle_panel_tray",
+        "toggle_panel_tray_autostart",
         "open_quick_panel",
         "refresh_quick_status",
         "start_focus_session",

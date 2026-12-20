@@ -19,7 +19,12 @@ def build_parser():
     sub.add_parser("status", help="Show platform and feature capability report")
     sub.add_parser("init", help="Create a private default configuration")
     sub.add_parser("features", help="List bundled features")
-    sub.add_parser("panel", help="Open the floating Quick Panel")
+    panel_p = sub.add_parser("panel", help="Open the floating Quick Panel or run its panel tray icon")
+    panel_p.add_argument(
+        "--tray",
+        action="store_true",
+        help="Run the XFCE panel/system-tray icon for 1-click Quick Panel access",
+    )
     focus = sub.add_parser("focus", help="Enable, disable, or recover Focus Mode (DND)")
     focus.add_argument(
         "minutes",
@@ -39,6 +44,11 @@ def build_parser():
         type=int,
         default=None,
         help="Internal background timer: wait N minutes then restore notifications if still active",
+    )
+    focus.add_argument(
+        "--session",
+        default=None,
+        help="Internal session token paired with --timer",
     )
     snap = sub.add_parser("snap", help="Snap the active window or open Snap Layout Picker")
     snap.add_argument(
@@ -117,6 +127,10 @@ def main(argv: list[str] | None = None) -> int:
             forwarded.extend(("--config", a.config))
         return run_switcher(forwarded)
     if a.command == "panel":
+        if a.tray:
+            from kali_ux.features.quick_panel.tray import run_quick_panel_tray
+
+            return run_quick_panel_tray()
         from kali_ux.features.quick_panel.popup import run_quick_panel_popup
 
         return run_quick_panel_popup()
@@ -130,8 +144,18 @@ def main(argv: list[str] | None = None) -> int:
             if a.timer <= 0:
                 return 2
             time.sleep(a.timer * 60)
-            if fm.sync_from_recovery():
-                fm.disable()
+            restored = (
+                fm.disable_if_session(a.session)
+                if a.session
+                else (fm.sync_from_recovery() and fm.disable())
+            )
+            if restored:
+                from kali_ux.services.notifications import NotificationService
+
+                NotificationService().send(
+                    "Focus session complete",
+                    "Desktop notifications have been restored.",
+                )
             return 0
         if a.recover:
             ok = fm.recover_if_needed()

@@ -50,14 +50,14 @@ FEATURES = (
         "Quick Panel",
         "Floating Action-Center-style audio, network, brightness, and power controls",
         "prototype",
-        ("XFCE",),
+        ("X11", "GTK3"),
     ),
     Feature(
         "focus_tools",
         "Focus Tools",
         "Reversible Do-Not-Disturb and timed focus sessions",
         "prototype",
-        ("XFCE", "xfconf-query"),
+        ("xfconf-query",),
         lifecycle_mode="session",
     ),
 )
