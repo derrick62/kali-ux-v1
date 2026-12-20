@@ -79,11 +79,25 @@ def test_snap_edge_watcher_waits_for_drop_and_triggers_consistently():
     tiled = []
     watcher = SnapEdgeWatcher(lambda xid, preset, area: tiled.append((xid, preset, area)))
 
+    # Seed existing floating window 101 and already-tiled window 202
+    watcher.seed_missing(
+        [(101, (200, 100, 800, 600)), (202, (960, 28, 960, 1052))],
+        wa,
+    )
+    # Focusing already-tiled window 202 does NOT trigger Snap Assist
+    assert watcher.observe(202, (960, 28, 960, 1052), wa, pointer_dragging=False) is None
+    assert tiled == []
+
     # While mouse button is still held (dragging), do not trigger
     assert watcher.observe(101, (0, 28, 960, 1052), wa, pointer_dragging=True) is None
     assert tiled == []
 
-    # On mouse release (drop), triggers once
+    # Pure border resize does NOT trigger Snap Assist
+    assert watcher.observe(101, (0, 28, 960, 1052), wa, resize_only=True) is None
+    assert tiled == []
+
+    # Reset 101 to floating, then snap and drop -> triggers once
+    assert watcher.observe(101, (200, 100, 800, 600), wa) is None
     assert watcher.observe(101, (0, 28, 960, 1052), wa, pointer_dragging=False) == "left"
     assert tiled == [(101, "left", wa)]
 
@@ -91,9 +105,11 @@ def test_snap_edge_watcher_waits_for_drop_and_triggers_consistently():
     assert watcher.observe(101, (960, 28, 960, 1052), wa, pointer_dragging=False) == "right"
     assert tiled[-1] == (101, "right", wa)
 
-    # Snapping a different window also triggers consistently
-    assert watcher.observe(102, (0, 28, 960, 1052), wa, pointer_dragging=False) == "left"
-    assert tiled[-1] == (102, "left", wa)
+    # First observation of a brand-new already-tiled window 102 does NOT fire on focus
+    assert watcher.observe(102, (0, 28, 960, 1052), wa, pointer_dragging=False) is None
+    # Moving 102 to right side DOES fire
+    assert watcher.observe(102, (960, 28, 960, 1052), wa, pointer_dragging=False) == "right"
+    assert tiled[-1] == (102, "right", wa)
 
 
 def test_gtk_frame_extents_compensation_for_csd_windows():
@@ -145,17 +161,21 @@ def test_top_drag_bar_tracker_requires_window_move_and_handles_drop():
     assert is_in_top_drag_zone((100, 32), wa) is False
     assert top_bar_position((600, 90), wa) == (660, 34)
 
-    tracker = TopDragBarTracker()
+    tracker = TopDragBarTracker(dwell_ms=150)
     # Holding Button1 without moving a window (e.g. text selection) does NOT open
-    assert tracker.update((960, 32), True, wa, window_moved=False) == "none"
-    # Dragging a window into top-center opens the Snap Bar
-    assert tracker.update((960, 32), True, wa, window_moved=True) == "show"
+    assert tracker.update((960, 32), True, wa, window_moved=False, now_ms=100) == "none"
+    # Entering top-center starts dwell; quick flick before 150ms does NOT open
+    assert tracker.update((960, 32), True, wa, window_moved=True, now_ms=200) == "none"
+    assert tracker.update((960, 32), True, wa, window_moved=True, now_ms=300) == "none"
+    # Holding >= 150ms opens the Snap Bar
+    assert tracker.update((960, 32), True, wa, window_moved=True, now_ms=360) == "show"
     bar_rect = Rect(660, 34, 600, 90)
     # Still dragging -> stays open
-    assert tracker.update((800, 80), True, wa, bar_rect) == "none"
+    assert tracker.update((800, 80), True, wa, bar_rect, now_ms=400) == "none"
     # Releasing inside bar_rect -> drop
-    assert tracker.update((800, 80), False, wa, bar_rect) == "drop"
+    assert tracker.update((800, 80), False, wa, bar_rect, now_ms=450) == "drop"
 
-    # Re-open and release outside -> hide
-    assert tracker.update((960, 32), True, wa, window_moved=True) == "show"
-    assert tracker.update((200, 400), False, wa, bar_rect) == "hide"
+    # Re-open after dwell and release outside -> hide
+    assert tracker.update((960, 32), True, wa, window_moved=True, now_ms=500) == "none"
+    assert tracker.update((960, 32), True, wa, window_moved=True, now_ms=660) == "show"
+    assert tracker.update((200, 400), False, wa, bar_rect, now_ms=700) == "hide"

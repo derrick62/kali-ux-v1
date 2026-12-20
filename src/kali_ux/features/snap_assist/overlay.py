@@ -942,7 +942,13 @@ def run_snap_watcher() -> int:
     watcher = SnapEdgeWatcher(_on_tile)
     drag_tracker = TopDragBarTracker()
     drag_bar_holder: dict[str, object] = {"picker": None, "target_xid": None}
-    drag_origin: dict[str, object] = {"xid": None, "pos": None, "moved": False}
+    drag_origin: dict[str, object] = {
+        "xid": None,
+        "pos": None,
+        "size": None,
+        "moved": False,
+        "resized_only": False,
+    }
 
     def _close_drag_bar() -> None:
         picker = drag_bar_holder["picker"]
@@ -1026,19 +1032,28 @@ def run_snap_watcher() -> int:
         xid = int(active.get_xid())
         gx, gy, gw, gh = active.get_geometry()
 
+        was_resize_only = False
         if pointer_dragging:
             if drag_origin["xid"] != xid or drag_origin["pos"] is None:
                 drag_origin["xid"] = xid
                 drag_origin["pos"] = (gx, gy)
+                drag_origin["size"] = (gw, gh)
                 drag_origin["moved"] = False
-            elif not drag_origin["moved"]:
+                drag_origin["resized_only"] = False
+            else:
                 ox, oy = drag_origin["pos"]
+                ow, oh = drag_origin["size"]
                 if abs(gx - ox) >= 4 or abs(gy - oy) >= 4:
                     drag_origin["moved"] = True
+                elif abs(gw - ow) >= 4 or abs(gh - oh) >= 4:
+                    drag_origin["resized_only"] = True
         else:
+            was_resize_only = bool(drag_origin["resized_only"])
             drag_origin["xid"] = None
             drag_origin["pos"] = None
+            drag_origin["size"] = None
             drag_origin["moved"] = False
+            drag_origin["resized_only"] = False
 
         bar_rect = None
         picker = drag_bar_holder["picker"]
@@ -1055,6 +1070,7 @@ def run_snap_watcher() -> int:
             wa_tuple,
             bar_rect,
             window_moved=bool(drag_origin["moved"]),
+            now_ms=int(time.monotonic() * 1000),
         )
         if action == "show" and drag_bar_holder["picker"] is None:
             drag_bar_holder["target_xid"] = xid
@@ -1092,18 +1108,31 @@ def run_snap_watcher() -> int:
         elif action == "hide":
             _close_drag_bar()
 
-        gtk_extents = snap.window_manager.gtk_frame_extents(hex(xid))
-        if gtk_extents is not None and any(gtk_extents):
-            el, er, et, eb = gtk_extents
-            gx += el
-            gy += et
-            gw = max(1, gw - el - er)
-            gh = max(1, gh - et - eb)
+        def _visible_geom(win_obj):
+            wx, wy, ww, wh = win_obj.get_geometry()
+            ext = snap.window_manager.gtk_frame_extents(hex(int(win_obj.get_xid())))
+            if ext is not None and any(ext):
+                el, er, et, eb = ext
+                wx += el
+                wy += et
+                ww = max(1, ww - el - er)
+                wh = max(1, wh - et - eb)
+            return wx, wy, ww, wh
+
+        other_visible = [
+            (int(w.get_xid()), _visible_geom(w))
+            for w in (screen.get_windows() or [])
+            if int(w.get_xid()) != xid and not w.is_skip_tasklist() and not w.is_minimized()
+        ]
+        watcher.seed_missing(other_visible, wa_tuple)
+
+        gx, gy, gw, gh = _visible_geom(active)
         watcher.observe(
             xid,
             (gx, gy, gw, gh),
             wa_tuple,
             pointer_dragging=pointer_dragging,
+            resize_only=was_resize_only,
         )
         return True
 

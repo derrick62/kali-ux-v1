@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 
@@ -23,8 +24,8 @@ def is_in_top_drag_zone(
     pointer: tuple[int, int],
     work_area: tuple[int, int, int, int],
     *,
-    top_band_px: int = 56,
-    center_ratio: float = 0.55,
+    top_band_px: int = 24,
+    center_ratio: float = 0.50,
 ) -> bool:
     """Return True if *pointer* is inside the top-center Snap Bar trigger zone."""
     px, py = pointer
@@ -54,12 +55,20 @@ def top_bar_position(
 
 
 class TopDragBarTracker:
-    """Tracks window-drag intent near the top-center edge and drop-on-bar release."""
+    """Tracks window-drag dwell near the top-center edge and drop-on-bar release."""
 
-    def __init__(self, *, top_band_px: int = 56, center_ratio: float = 0.55):
+    def __init__(
+        self,
+        *,
+        top_band_px: int = 24,
+        center_ratio: float = 0.50,
+        dwell_ms: int = 150,
+    ):
         self.top_band_px = top_band_px
         self.center_ratio = center_ratio
+        self.dwell_ms = dwell_ms
         self._open = False
+        self._dwell_start_ms: int | None = None
 
     @property
     def is_open(self) -> bool:
@@ -67,6 +76,7 @@ class TopDragBarTracker:
 
     def notify_closed(self) -> None:
         self._open = False
+        self._dwell_start_ms = None
 
     def update(
         self,
@@ -76,8 +86,10 @@ class TopDragBarTracker:
         bar_rect: Rect | None = None,
         *,
         window_moved: bool = True,
+        now_ms: int | None = None,
     ) -> str:
         """Return 'show', 'drop', 'hide', or 'none'."""
+        ts = int(time.monotonic() * 1000) if now_ms is None else now_ms
         if not self._open:
             if (
                 dragging
@@ -89,14 +101,26 @@ class TopDragBarTracker:
                     center_ratio=self.center_ratio,
                 )
             ):
-                self._open = True
-                return "show"
+                if self.dwell_ms <= 0:
+                    self._open = True
+                    self._dwell_start_ms = None
+                    return "show"
+                if self._dwell_start_ms is None:
+                    self._dwell_start_ms = ts
+                    return "none"
+                if ts - self._dwell_start_ms >= self.dwell_ms:
+                    self._open = True
+                    self._dwell_start_ms = None
+                    return "show"
+                return "none"
+            self._dwell_start_ms = None
             return "none"
 
         if dragging:
             return "none"
 
         self._open = False
+        self._dwell_start_ms = None
         if bar_rect is not None and bar_rect.contains(*pointer, pad=4):
             return "drop"
         return "hide"
