@@ -2,7 +2,7 @@
 
 **Kali UX** is a focused desktop-experience suite for Kali Linux on XFCE/X11. It combines **SwipeSwitch** gesture navigation, Windows 11-style **Snap Assist** (top-center Snap Bar, edge-drop Snap Assist, and `Super+Z` layouts), a **Quick Panel** (`Super+A` + Kali panel tray icon), and **Focus Mode** (timed Do-Not-Disturb) inside a modernized GTK3 Control Center—while leaving `xfwm4` authoritative for window management.
 
-> **Implementation status:** `0.3.0-alpha.6` — **109 passed, 0 failed** in automated unit tests, with a local `.deb` package (`dist/kali-ux_0.3.0~a6-1_all.deb`) built via `./scripts/build-deb.sh`.
+> **Implementation status:** `0.3.0-beta.1` (`0.3.0~b1-1`) — **109 passed, 0 failed** in automated unit tests, with a portable Debian/Ubuntu/Kali `.deb` package (`dist/kali-ux_0.3.0~b1-1_all.deb`) built via `./scripts/build-deb.sh`.
 
 ## Included features
 
@@ -33,13 +33,13 @@ Install the local Debian package directly (recommended for Kali XFCE/X11):
 
 ```bash
 ./scripts/build-deb.sh
-sudo apt install ./dist/kali-ux_0.3.0~a6-1_all.deb
+sudo apt install ./dist/kali-ux_0.3.0~b1-1_all.deb
 ```
 
-To upgrade/reinstall an existing `0.3.0~a6-1` package:
+To reinstall the same version:
 
 ```bash
-sudo apt install --reinstall ./dist/kali-ux_0.3.0~a6-1_all.deb
+sudo apt install --reinstall ./dist/kali-ux_0.3.0~b1-1_all.deb
 ```
 
 Or install from source in a `--system-site-packages` user virtual environment (see [`docs/INSTALL.md`](docs/INSTALL.md) for full install and uninstall instructions):

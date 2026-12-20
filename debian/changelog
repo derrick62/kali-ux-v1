@@ -1,3 +1,16 @@
+kali-ux (0.3.0~b1-1) unstable; urgency=medium
+
+  * Refocused suite on SwipeSwitch, Snap Assist, Quick Panel, and Focus Mode.
+  * Modernized Control Center and Quick Panel UI with inset groups, icon
+    navigation rail, status pills, and developer/maintainer About details.
+  * Added Windows 11-style top-center drop-on-pane Snap Bar, CSD
+    _GTK_FRAME_EXTENTS alignment, Quick Panel tray icon (--tray), and
+    session-ID-safe Focus Mode timers.
+  * Improved Debian/Ubuntu cross-distro portability (python3-tomli fallback
+    for Python 3.10 and optional xfconf Recommends).
+
+ -- Derick <derick62@users.noreply.github.com>  Sun, 20 Dec 2026 14:52:00 +0200
+
 kali-ux (0.3.0~a6-1) unstable; urgency=medium
 
   * Initial Debian package build for Kali Linux XFCE on X11.

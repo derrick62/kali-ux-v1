@@ -22,17 +22,19 @@ Depends:
  gir1.2-wnck-3.0,
  libinput-tools,
  python3 (>= 3.10),
+ python3 (>= 3.11) | python3-tomli,
  python3-gi,
  wmctrl,
  x11-utils,
- xfconf,
 Recommends:
  brightnessctl,
  libnotify-bin,
  python3-pil,
  xfce4-power-manager,
-Description: Modular desktop-experience suite for Kali Linux XFCE on X11
- Kali UX combines touchpad window switching (SwipeSwitch), Windows 11-style
- Snap Assist and Snap Layouts, Task View, Window Peek, Clipboard History,
- Quick Panel, Focus Tools, Application Launcher, and Layout Memory while
- leaving xfwm4 authoritative for window management.
+ xfconf,
+Description: Focused desktop-experience suite for Debian/Kali X11 desktops
+ Kali UX combines touchpad window switching (SwipeSwitch), Task View and
+ Window Peek, Windows 11-style Snap Assist (top-center Snap Bar, edge-drop
+ suggestions, and Super+Z Snap Layouts), a Quick Panel (with system tray
+ icon), and timed Focus Mode inside a GTK3 Control Center while leaving
+ xfwm4 authoritative for window management.

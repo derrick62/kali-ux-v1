@@ -14,13 +14,13 @@ From the repository root:
 
 ```bash
 ./scripts/build-deb.sh
-sudo apt install ./dist/kali-ux_0.3.0~a6-1_all.deb
+sudo apt install ./dist/kali-ux_0.3.0~b1-1_all.deb
 ```
 
-If `0.3.0~a6-1` is already installed and you rebuilt the package, pass `--reinstall`:
+If `0.3.0~b1-1` is already installed and you rebuilt the package, pass `--reinstall`:
 
 ```bash
-sudo apt install --reinstall ./dist/kali-ux_0.3.0~a6-1_all.deb
+sudo apt install --reinstall ./dist/kali-ux_0.3.0~b1-1_all.deb
 ```
 
 This installs:
