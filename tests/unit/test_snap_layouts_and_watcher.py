@@ -74,7 +74,7 @@ def test_templates_for_work_area_adapts_to_portrait_compact_and_full_displays():
     assert portrait_ids[0] == "stacked"
 
 
-def test_snap_edge_watcher_waits_for_drop_and_skips_occupied_pair():
+def test_snap_edge_watcher_waits_for_drop_and_triggers_consistently():
     wa = (0, 28, 1920, 1052)
     tiled = []
     watcher = SnapEdgeWatcher(lambda xid, preset, area: tiled.append((xid, preset, area)))
@@ -87,18 +87,13 @@ def test_snap_edge_watcher_waits_for_drop_and_skips_occupied_pair():
     assert watcher.observe(101, (0, 28, 960, 1052), wa, pointer_dragging=False) == "left"
     assert tiled == [(101, "left", wa)]
 
-    # If the complementary side (right) is already occupied by another window, skip
-    assert (
-        watcher.observe(
-            102,
-            (0, 28, 960, 1052),
-            wa,
-            pointer_dragging=False,
-            other_windows=[(202, (960, 28, 960, 1052))],
-        )
-        is None
-    )
-    assert len(tiled) == 1
+    # Re-snapping the same window to the opposite side triggers again
+    assert watcher.observe(101, (960, 28, 960, 1052), wa, pointer_dragging=False) == "right"
+    assert tiled[-1] == (101, "right", wa)
+
+    # Snapping a different window also triggers consistently
+    assert watcher.observe(102, (0, 28, 960, 1052), wa, pointer_dragging=False) == "left"
+    assert tiled[-1] == (102, "left", wa)
 
 
 def test_gtk_frame_extents_compensation_for_csd_windows():
@@ -135,3 +130,32 @@ def test_snap_autostart_toggle(tmp_path):
     assert "Exec=/usr/bin/kali-ux snap --watch" in text
     assert not set_snap_autostart_enabled(False, autostart_dir)
     assert not is_snap_autostart_enabled(autostart_dir)
+
+
+def test_top_drag_bar_tracker_requires_window_move_and_handles_drop():
+    from kali_ux.features.snap_assist.drag_bar import (
+        Rect,
+        TopDragBarTracker,
+        is_in_top_drag_zone,
+        top_bar_position,
+    )
+
+    wa = (0, 28, 1920, 1052)
+    assert is_in_top_drag_zone((960, 32), wa) is True
+    assert is_in_top_drag_zone((100, 32), wa) is False
+    assert top_bar_position((600, 90), wa) == (660, 34)
+
+    tracker = TopDragBarTracker()
+    # Holding Button1 without moving a window (e.g. text selection) does NOT open
+    assert tracker.update((960, 32), True, wa, window_moved=False) == "none"
+    # Dragging a window into top-center opens the Snap Bar
+    assert tracker.update((960, 32), True, wa, window_moved=True) == "show"
+    bar_rect = Rect(660, 34, 600, 90)
+    # Still dragging -> stays open
+    assert tracker.update((800, 80), True, wa, bar_rect) == "none"
+    # Releasing inside bar_rect -> drop
+    assert tracker.update((800, 80), False, wa, bar_rect) == "drop"
+
+    # Re-open and release outside -> hide
+    assert tracker.update((960, 32), True, wa, window_moved=True) == "show"
+    assert tracker.update((200, 400), False, wa, bar_rect) == "hide"

@@ -7,6 +7,7 @@ import time
 import math
 
 from kali_ux.features.snap_assist.diagrams import make_snap_diagram
+from kali_ux.features.snap_assist.drag_bar import Rect, TopDragBarTracker, top_bar_position
 from kali_ux.features.snap_assist.layouts import (
     SNAP_TEMPLATES,
     SnapTemplate,
@@ -171,9 +172,7 @@ class SnapAssistOverlay:
         self._target_preset = chosen_preset
         self._work_area = work_area
 
-        self.subheading.set_text(
-            f"Choose a window for {chosen_preset.replace('-', ' ').title()}"
-        )
+        self.subheading.set_text("Click a window to place it here")
         self._rebuild_preset_pills(snapped_preset, chosen_preset)
         self._rebuild_cards(windows, rw)
 
@@ -193,12 +192,8 @@ class SnapAssistOverlay:
             self.preset_bar.remove(child)
         for preset in COMPLEMENTARY_PRESETS.get(snapped_preset, ()):
             btn = self.Gtk.Button()
-            row = self.Gtk.Box(spacing=6)
-            row.pack_start(make_snap_diagram(self.Gtk, preset, width=24, height=16), False, False, 0)
-            row.pack_start(
-                self.Gtk.Label(label=preset.replace("-", " ").title()), False, False, 0
-            )
-            btn.add(row)
+            btn.set_tooltip_text(f"Place in {preset.replace('-', ' ').title()}")
+            btn.add(make_snap_diagram(self.Gtk, preset, width=30, height=20))
             if preset == active_target:
                 btn.get_style_context().add_class("suggested-action")
             btn.connect(
@@ -215,9 +210,7 @@ class SnapAssistOverlay:
         if rect_info is None:
             return
         self._target_preset, (rx, ry, rw, rh) = rect_info
-        self.subheading.set_text(
-            f"Choose a window for {self._target_preset.replace('-', ' ').title()}"
-        )
+        self.subheading.set_text("Click a window to place it here")
         self._rebuild_preset_pills(self._snapped_preset, self._target_preset)
         self.window.resize(rw, rh)
         self.window.move(rx, ry)
@@ -382,6 +375,12 @@ class SnapPreviewOutline:
         self.window.resize(w, h)
         self.window.move(x + pad, y + pad)
         self.window.show_all()
+        try:
+            import cairo
+
+            self.window.input_shape_combine_region(cairo.Region())
+        except Exception:
+            pass
         if self._anim is not None:
             self._anim.start_fade_in()
         # Keep the flyout/picker above the preview outline in Z-order.
@@ -426,6 +425,8 @@ class SnapLayoutPicker:
         )
         self._active_template_idx: int | None = None
         self._template_cards: list = []
+        self._panes: list[tuple[object, SnapTemplate, SnapZone]] = []
+        self._hovered_pane: object | None = None
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_title("Kali UX Snap Layouts")
@@ -499,6 +500,7 @@ class SnapLayoutPicker:
                     "clicked",
                     lambda _b, t=template, z=zone: self._pick(t, z),
                 )
+                self._panes.append((pane, template, zone))
                 fixed.put(pane, zx, zy)
             card.pack_start(fixed, False, False, 0)
             if not flyout_mode:
@@ -547,6 +549,44 @@ class SnapLayoutPicker:
             self.window.present()
         if self._anim is not None:
             self._anim.start_fade_in()
+
+    def pane_at(self, px: int, py: int) -> tuple[object, SnapTemplate, SnapZone] | None:
+        """Return the (button, template, zone) under root screen coordinates (px, py)."""
+        try:
+            wx, wy = self.window.get_position()
+        except Exception:
+            return None
+        for pane, template, zone in self._panes:
+            try:
+                coords = pane.translate_coordinates(self.window, 0, 0)
+                if coords is None:
+                    continue
+                rx, ry = coords
+                alloc = pane.get_allocation()
+                if (
+                    wx + rx <= px <= wx + rx + alloc.width
+                    and wy + ry <= py <= wy + ry + alloc.height
+                ):
+                    return pane, template, zone
+            except Exception:
+                continue
+        return None
+
+    def highlight_at(self, px: int, py: int) -> tuple[SnapTemplate, SnapZone] | None:
+        """Highlight the pane under (px, py) and show its destination preview outline."""
+        hit = self.pane_at(px, py)
+        target_pane = hit[0] if hit is not None else None
+        if target_pane is not self._hovered_pane:
+            if self._hovered_pane is not None:
+                self._hovered_pane.get_style_context().remove_class("suggested-action")
+            if target_pane is not None:
+                target_pane.get_style_context().add_class("suggested-action")
+            self._hovered_pane = target_pane
+        if hit is not None:
+            self._show_zone_preview(hit[2])
+            return hit[1], hit[2]
+        self._hide_zone_preview()
+        return None
 
     def _pick(self, template: SnapTemplate, zone: SnapZone) -> None:
         self._hide_zone_preview()
@@ -895,48 +935,176 @@ def run_snap_watcher() -> int:
                 activate_window(live, Gdk)
 
         overlay = SnapAssistOverlay(
-            Gtk, Gdk, cfg, _on_pick, thumbnails_enabled=bool(cfg.thumbnails)
+            Gtk, Gdk, cfg, _on_pick, thumbnails_enabled=bool(cfg.thumbnails), GLib=GLib
         )
         overlay.show(preset, candidates, work_area)
 
     watcher = SnapEdgeWatcher(_on_tile)
+    drag_tracker = TopDragBarTracker()
+    drag_bar_holder: dict[str, object] = {"picker": None, "target_xid": None}
+    drag_origin: dict[str, object] = {"xid": None, "pos": None, "moved": False}
+
+    def _close_drag_bar() -> None:
+        picker = drag_bar_holder["picker"]
+        if picker is not None:
+            drag_bar_holder["picker"] = None
+            drag_bar_holder["target_xid"] = None
+            picker.hide()
+        drag_tracker.notify_closed()
+
+    def _snap_dropped_window(
+        target_xid: int,
+        template: SnapTemplate,
+        zone: SnapZone,
+        wa_tuple: tuple[int, int, int, int],
+    ) -> bool:
+        watcher.suppress_next()
+        geom = zone_geometry(zone, wa_tuple)
+        if geom is None:
+            return False
+        snap.window_service.unmaximize(hex(target_xid))
+        if not snap.window_service.set_geometry(hex(target_xid), *geom):
+            return False
+        screen.force_update()
+        live = next(
+            (w for w in (screen.get_windows() or []) if int(w.get_xid()) == target_xid),
+            None,
+        )
+        if live is not None:
+            activate_window(live, Gdk)
+        rem = list(complementary_zones(template, zone))
+        if rem:
+            _chain_remaining_zones(
+                Gtk,
+                Gdk,
+                Wnck,
+                cfg,
+                snap,
+                screen,
+                wa_tuple,
+                rem,
+                {target_xid},
+                suppress_fn=watcher.suppress_next,
+            )
+        return False
 
     def _poll() -> bool:
         screen.force_update()
         active = screen.get_active_window()
-        if active is not None and not active.is_skip_tasklist():
-            pointer_dragging = False
-            root = Gdk.get_default_root_window()
-            if root is not None:
-                try:
-                    _w, _rx, _ry, mask = root.get_pointer()
-                    pointer_dragging = bool(mask & Gdk.ModifierType.BUTTON1_MASK)
-                except Exception:
-                    pointer_dragging = False
+        if active is None or active.is_skip_tasklist():
+            return True
+
+        display = Gdk.Display.get_default()
+        seat = display.get_default_seat() if display else None
+        pointer = seat.get_pointer() if seat else None
+        pointer_dragging = False
+        px = py = 0
+        if pointer is not None:
+            _scr, p_x, p_y = pointer.get_position()
+            px, py = int(p_x), int(p_y)
+        root = Gdk.get_default_root_window()
+        if root is not None:
+            try:
+                _w, _rx, _ry, mask = root.get_pointer()
+                pointer_dragging = bool(mask & Gdk.ModifierType.BUTTON1_MASK)
+            except Exception:
+                pointer_dragging = False
+
+        monitor = (
+            display.get_monitor_at_point(px, py)
+            if display is not None and pointer is not None
+            else LayoutEngine.pick_monitor(Gdk, cfg)
+        )
+        if monitor is None:
             monitor = LayoutEngine.pick_monitor(Gdk, cfg)
-            rect = (
-                monitor.get_workarea()
-                if hasattr(monitor, "get_workarea")
-                else monitor.get_geometry()
+        rect = (
+            monitor.get_workarea()
+            if hasattr(monitor, "get_workarea")
+            else monitor.get_geometry()
+        )
+        wa_tuple = (int(rect.x), int(rect.y), int(rect.width), int(rect.height))
+        xid = int(active.get_xid())
+        gx, gy, gw, gh = active.get_geometry()
+
+        if pointer_dragging:
+            if drag_origin["xid"] != xid or drag_origin["pos"] is None:
+                drag_origin["xid"] = xid
+                drag_origin["pos"] = (gx, gy)
+                drag_origin["moved"] = False
+            elif not drag_origin["moved"]:
+                ox, oy = drag_origin["pos"]
+                if abs(gx - ox) >= 4 or abs(gy - oy) >= 4:
+                    drag_origin["moved"] = True
+        else:
+            drag_origin["xid"] = None
+            drag_origin["pos"] = None
+            drag_origin["moved"] = False
+
+        bar_rect = None
+        picker = drag_bar_holder["picker"]
+        if picker is not None:
+            bx, by = picker.window.get_position()
+            bw, bh = picker.window.get_size()
+            bar_rect = Rect(int(bx), int(by), int(bw), int(bh))
+            if pointer_dragging:
+                picker.highlight_at(px, py)
+
+        action = drag_tracker.update(
+            (px, py),
+            pointer_dragging,
+            wa_tuple,
+            bar_rect,
+            window_moved=bool(drag_origin["moved"]),
+        )
+        if action == "show" and drag_bar_holder["picker"] is None:
+            drag_bar_holder["target_xid"] = xid
+
+            def _on_bar_click(template: SnapTemplate, zone: SnapZone) -> None:
+                _close_drag_bar()
+                GLib.timeout_add(
+                    40, _snap_dropped_window, xid, template, zone, wa_tuple
+                )
+
+            bar_picker = SnapLayoutPicker(
+                Gtk,
+                Gdk,
+                cfg,
+                _on_bar_click,
+                on_close=_close_drag_bar,
+                flyout_mode=True,
+                bar_mode=True,
+                work_area=wa_tuple,
+                GLib=GLib,
             )
-            wa_tuple = (rect.x, rect.y, rect.width, rect.height)
-            active_ws = screen.get_active_workspace()
-            other_windows: list[tuple[int, tuple[int, int, int, int]]] = []
-            for win in screen.get_windows() or []:
-                if win.is_skip_tasklist() or win.is_minimized():
-                    continue
-                if active_ws is not None and not win.is_on_workspace(active_ws):
-                    continue
-                ox, oy, ow, oh = win.get_geometry()
-                other_windows.append((int(win.get_xid()), (ox, oy, ow, oh)))
-            gx, gy, gw, gh = active.get_geometry()
-            watcher.observe(
-                int(active.get_xid()),
-                (gx, gy, gw, gh),
-                wa_tuple,
-                pointer_dragging=pointer_dragging,
-                other_windows=other_windows,
-            )
+            _min_r, nat_r = bar_picker.window.get_preferred_size()
+            bx, by = top_bar_position((max(360, nat_r.width), max(84, nat_r.height)), wa_tuple)
+            bar_picker.show(anchor_pos=(bx, by))
+            drag_bar_holder["picker"] = bar_picker
+        elif action == "drop":
+            dropped_xid = drag_bar_holder["target_xid"]
+            hit = picker.pane_at(px, py) if picker is not None else None
+            _close_drag_bar()
+            if hit is not None and dropped_xid is not None:
+                _btn, tpl, zn = hit
+                GLib.timeout_add(
+                    40, _snap_dropped_window, int(dropped_xid), tpl, zn, wa_tuple
+                )
+        elif action == "hide":
+            _close_drag_bar()
+
+        gtk_extents = snap.window_manager.gtk_frame_extents(hex(xid))
+        if gtk_extents is not None and any(gtk_extents):
+            el, er, et, eb = gtk_extents
+            gx += el
+            gy += et
+            gw = max(1, gw - el - er)
+            gh = max(1, gh - et - eb)
+        watcher.observe(
+            xid,
+            (gx, gy, gw, gh),
+            wa_tuple,
+            pointer_dragging=pointer_dragging,
+        )
         return True
 
     import os
@@ -951,13 +1119,14 @@ def run_snap_watcher() -> int:
     except OSError:
         pid_file = None
 
-    GLib.timeout_add(200, _poll)
-    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
-    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
-    print("Snap Assist edge-tile watcher running (Ctrl+C to stop)...")
+    GLib.timeout_add(90, _poll)
+    signal.signal(signal.SIGINT, lambda *_: (_close_drag_bar(), Gtk.main_quit()))
+    signal.signal(signal.SIGTERM, lambda *_: (_close_drag_bar(), Gtk.main_quit()))
+    print("Snap Assist edge-tile + Snap Bar watcher running (Ctrl+C to stop)...")
     try:
         Gtk.main()
     finally:
+        _close_drag_bar()
         if isinstance(pid_file, Path):
             try:
                 if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(

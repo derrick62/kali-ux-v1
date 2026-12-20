@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
-from kali_ux.features.snap_assist.service import COMPLEMENTARY_PRESETS, PRESETS, SnapService
+from kali_ux.features.snap_assist.service import PRESETS, SnapService
 
 
 def detect_tiled_preset(
@@ -36,29 +34,6 @@ def detect_tiled_preset(
     return None
 
 
-def _complementary_occupied(
-    window_id: int,
-    preset: str,
-    work_area: tuple[int, int, int, int],
-    other_windows: Sequence[tuple[int, tuple[int, int, int, int]]] | None,
-    *,
-    tolerance: int = 28,
-) -> bool:
-    """Return True if another visible window already fills the primary complementary tile."""
-    if not other_windows:
-        return False
-    targets = COMPLEMENTARY_PRESETS.get(preset, ())
-    if not targets:
-        return False
-    primary = targets[0]
-    for other_id, other_geom in other_windows:
-        if other_id == window_id:
-            continue
-        if detect_tiled_preset(other_geom, work_area, tolerance=tolerance) == primary:
-            return True
-    return False
-
-
 class SnapEdgeWatcher:
     """Polls active window geometry and invokes on_tile(xid, preset, work_area) once per drop."""
 
@@ -78,7 +53,6 @@ class SnapEdgeWatcher:
         work_area: tuple[int, int, int, int],
         *,
         pointer_dragging: bool = False,
-        other_windows: Sequence[tuple[int, tuple[int, int, int, int]]] | None = None,
     ) -> str | None:
         if window_id is None or geom is None:
             return None
@@ -91,10 +65,6 @@ class SnapEdgeWatcher:
             self._suppressed = False
             return None
         if preset is not None and preset != prev:
-            if _complementary_occupied(
-                window_id, preset, work_area, other_windows, tolerance=self.tolerance
-            ):
-                return None
             self.on_tile(window_id, preset, work_area)
             return preset
         return None
