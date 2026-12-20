@@ -10,11 +10,17 @@
 
 ## Option A — Install from the Debian package (`.deb`)
 
-If you have built or downloaded `dist/kali-ux_0.3.0~a6-1_all.deb`:
+From the repository root:
 
 ```bash
-sudo apt update
+./scripts/build-deb.sh
 sudo apt install ./dist/kali-ux_0.3.0~a6-1_all.deb
+```
+
+If `0.3.0~a6-1` is already installed and you rebuilt the package, pass `--reinstall`:
+
+```bash
+sudo apt install --reinstall ./dist/kali-ux_0.3.0~a6-1_all.deb
 ```
 
 This installs:
@@ -22,13 +28,7 @@ This installs:
 - Python package: `/usr/lib/python3/dist-packages/kali_ux/`
 - Desktop entry and custom icon: `/usr/share/applications/kali-ux.desktop`, `/usr/share/icons/hicolor/scalable/apps/kali-ux.svg`
 
-> **Note:** Installing the package does **not** start any background daemon, modify XFCE settings, or change input device permissions.
-
-To build the `.deb` yourself from source:
-
-```bash
-./scripts/build-deb.sh
-```
+> **Note:** Installing the package does **not** start any background daemon, enable login autostart, modify XFCE settings, or change input device permissions.
 
 ---
 
@@ -60,7 +60,7 @@ kali-ux status
 kali-ux gui
 ```
 
-### Optional: Touchpad access for SwipeSwitch
+### Touchpad access for SwipeSwitch
 `libinput debug-events` requires read access to `/dev/input/event*`. Check readiness with:
 
 ```bash
@@ -73,48 +73,62 @@ If `Input readable: no` is reported, add your user to the `input` group and log 
 sudo usermod -aG input "$USER"
 ```
 
-### Optional: Desktop popups & watchers
+### Background helpers & CLI usage
+All background helpers and autostart entries are opt-in and can be toggled in `kali-ux gui` or run directly:
+
 ```bash
-kali-ux snap --watch   # Edge-tile + maximize-hover flyout + top-center drag bar
-kali-ux snap           # Visual Snap Layouts picker (Super+Z)
-kali-ux launcher       # Quick Application Launcher (Super+Space)
-kali-ux panel          # Floating Quick Panel (Super+A)
-kali-ux clipboard      # Floating Clipboard History (Super+V)
-kali-ux focus 25       # 25-minute timed Do-Not-Disturb session
+kali-ux swipeswitch --autostart on   # Start SwipeSwitch on login
+kali-ux snap --watch                 # Edge-tile Snap Assist + top-center Snap Bar
+kali-ux snap                         # Visual Snap Layouts picker (Super+Z)
+kali-ux panel                        # Floating Quick Panel (Super+A)
+kali-ux panel --tray                 # Kali panel tray icon for 1-click Quick Panel
+kali-ux focus 25                     # 25-minute timed Do-Not-Disturb session
 ```
 
-You can bind `Super+Arrow`/`Super+Z`, `Super+Space`, `Super+V`, and `Super+A` directly from the Control Center tabs without overwriting existing non-Kali shortcuts.
+You can bind `Super+Arrow` / `Super+Z` (Snap Assist) and `Super+A` (Quick Panel) directly from `kali-ux gui`.
 
 ---
 
 ## Uninstall
 
-### Remove the Debian package (preserves user config)
+### 1. Stop any running user background helpers
+If you started SwipeSwitch, the Snap Assist watcher, or the Quick Panel tray icon:
+
 ```bash
-sudo apt remove kali-ux
+pkill -f 'kali-ux.*(swipeswitch|snap --watch|panel --tray)' || true
 ```
 
-To also remove package metadata:
+### 2. Remove the Debian package (or source venv)
+
+**Debian package:**
 ```bash
+sudo apt remove kali-ux
+# Or also purge package metadata:
 sudo apt purge kali-ux
 ```
 
-### Remove a source venv install
+**Source virtual environment:**
 ```bash
 deactivate 2>/dev/null || true
 rm -rf .venv
 ```
 
-### Optional: Remove user configuration, data, and cache
-Kali UX never deletes your personal configuration during `apt remove`/`purge`. If you want a complete cleanup:
+### 3. Optional: Remove user configuration, autostart entries, and logs
+Kali UX never deletes your personal configuration during `apt remove`/`purge`. For a complete cleanup:
 
 ```bash
+rm -f ~/.config/autostart/kali-ux-swipeswitch.desktop \
+      ~/.config/autostart/kali-ux-snap-assist.desktop \
+      ~/.config/autostart/kali-ux-panel-tray.desktop
 rm -rf ~/.config/kali-ux ~/.config/swipeswitch ~/.local/share/kali-ux ~/.cache/kali-ux
 ```
 
-If you used the Control Center to bind custom `Super+*` XFCE shortcuts and want to remove them:
+### 4. Optional: Remove XFCE keyboard shortcuts bound via Control Center
 ```bash
-for key in '<Super>Left' '<Super>Right' '<Super>Up' '<Super>Down' '<Super>z' '<Super>space' '<Super>v' '<Super>a'; do
+for key in '<Super>Left' '<Super>Right' '<Super>Up' '<Super>Down'; do
+  xfconf-query -c xfce4-keyboard-shortcuts -p "/xfwm4/custom/$key" -r 2>/dev/null || true
+done
+for key in '<Super>z' '<Super>a'; do
   xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -r 2>/dev/null || true
 done
 ```

@@ -1,44 +1,30 @@
-# Kali UX integrated feature guide — 0.3.0-alpha.6
+# Kali UX — User & Prototype Guide
 
-This baseline contains a broad integrated implementation of the agreed feature set. All feature modules are still labelled prototypes because live XFCE/X11 acceptance has not been completed.
+Start the Control Center from your normal user session (never as root):
 
-## Control Center
+```bash
+kali-ux init
+kali-ux gui
+```
 
-Launch with `kali-ux gui`. The Control Center separates application orchestration from page builders under `src/kali_ux/ui/pages/`. Its Features page distinguishes implementation maturity, runtime availability and the user's enabled preference. Enabling a preference does not silently start a service or change system settings.
+## SwipeSwitch
 
-The dashboard follows the active GTK theme. Task View and the SwipeSwitch overlay use a deliberately dark, focused presentation.
+- Open the **SwipeSwitch** page in the Control Center to enable SwipeSwitch, Task View, and Window thumbnails, then click **Start SwipeSwitch** (or toggle **Start on login**).
+- Use **Check touchpad** and **Scan conflicts** if gestures do not respond; inspect logs via **View log** (`~/.local/share/kali-ux/logs/swipeswitch.log`).
+- Preferences edited in **Behavior & Appearance** and **Advanced gesture tuning** are saved atomically and reloaded live (`SIGHUP`) when SwipeSwitch is running.
 
-## Window navigation
+## Snap Assist
 
-SwipeSwitch runs explicitly with `kali-ux swipeswitch` or the managed Start/Stop control on the Gestures page. A Control Center-managed instance is supervised and stopped when the Control Center exits. It supports three-finger horizontal MRU switching, three-finger up for Task View (or restoration after Show Desktop), three-finger down for Show Desktop, and four-finger horizontal workspace navigation. Gesture cancellation, reversal and inactivity timeout are handled by the recognizer.
+- Open the **Snap Assist** page to enable Snap Assist, start **Edge Watcher & Snap Bar** (`kali-ux snap --watch`), and optionally enable **Start on login**.
+- Click **Bind Super+Arrow & Super+Z** to map `Super+Arrows` to native `xfwm4` tiling and `Super+Z` to the multi-pane `SnapLayoutPicker`.
+- Dragging a window to the left/right edge triggers `SnapAssistOverlay` on mouse drop; dragging toward the top-center opens the **Snap Bar** so you can drop directly onto a layout pane.
 
-The overlay uses lazy X11 previews when Window Peek is enabled and configured. Task View supports keyboard selection and Escape dismissal. A preview failure falls back to the application icon. Activation resolves the selected XID against live windows before acting.
+## Quick Panel & Focus Mode
 
-## Snap Assist and Layout Memory
+- Open the **Quick Panel & Focus** page to enable Quick Panel and Focus Mode.
+- Click **Show Panel Icon** (and optionally **Show icon on login**) to place the `kali-ux` quick-access button directly in your Kali panel tray (`kali-ux panel --tray`), or bind **`Super+A`** to open the floating Quick Panel popup (`kali-ux panel`).
+- Start timed Do-Not-Disturb Focus sessions from Quick Panel (`15m | 25m | 45m | ∞`), Control Center, or CLI (`kali-ux focus 25`). Sessions continue in the background even if you close the popup or Control Center and restore notifications automatically when complete.
 
-Snap Assist provides left/right/top/bottom and four quarter-screen presets. Geometry is calculated from the active monitor work area and sent through the shared X11 window-manager adapter. `xfwm4` remains authoritative.
+## Diagnostics
 
-Layout Memory saves named geometry/workspace snapshots only after an explicit capture. It stores no window titles, checks XID/PID/WM_CLASS before restore, and supports restore and delete. Monitor topology changes and unusual windows remain best-effort.
-
-## Productivity
-
-- **Clipboard:** turn capture on explicitly. History is bounded and session-only; search, copy-back and clear are available. Pause before copying secrets.
-- **Quick Panel:** launches existing XFCE settings tools. Missing optional applications are disabled.
-- **Focus Tools:** choose a duration and start a timed notification do-not-disturb session. It restores on timeout or normal Control Center exit.
-- **Application Launcher:** search by app name, comment or category; icons and launch are based on XDG desktop entries and Gio. Press Enter to launch the first match or activate a selected row.
-
-## Gesture conflict management
-
-Open Gestures → Scan for gesture conflicts. The report checks known processes and desktop autostart entries. It is advisory only; no other gesture handler is stopped or reconfigured.
-
-Before starting SwipeSwitch, run `kali-ux swipeswitch --check`. If device access is denied, review the local input permissions rather than running the GUI as root or allowing Kali UX to modify them.
-
-## Known limits
-
-- The listener still uses `libinput debug-events` and requires live input-provider validation.
-- Only XFCE/X11 is targeted; Wayland is not supported.
-- Clipboard persistence and sensitive-app detection are not included.
-- Quick Panel delegates to existing applications; it is not a custom system-settings shell.
-- Window previews may be incomplete for obscured/off-screen windows.
-- No `.deb`, APT repository, autostart entry or systemd user service is shipped.
-- Multi-monitor, scaling, fullscreen, focus and session lifecycle behavior require manual acceptance on Kali.
+- The **Diagnostics** page displays live environment health checks (`X11`, `xfwm4`, touchpad permissions, `wmctrl`, and conflicting gesture daemons) with **Refresh checks**, **Copy report**, and **View raw JSON**.
