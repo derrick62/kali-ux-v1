@@ -7,8 +7,6 @@ import time
 import math
 
 from kali_ux.features.snap_assist.diagrams import make_snap_diagram
-from kali_ux.features.snap_assist.drag_bar import TopDragBarTracker, top_bar_position
-from kali_ux.features.snap_assist.hover_zone import Rect
 from kali_ux.features.snap_assist.layouts import (
     SNAP_TEMPLATES,
     SnapTemplate,
@@ -336,6 +334,18 @@ class SnapAssistOverlay:
             self.on_close()
 
 
+def _configure_nonfocus_window(window, Gdk) -> None:
+    """Apply non-focus-stealing floating window flags for preview outlines."""
+    window.set_decorated(False)
+    window.set_keep_above(True)
+    window.set_skip_taskbar_hint(True)
+    window.set_skip_pager_hint(True)
+    window.set_accept_focus(False)
+    window.set_focus_on_map(False)
+    if hasattr(Gdk, "WindowTypeHint"):
+        window.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+
+
 class SnapPreviewOutline:
     """Translucent desktop preview outline shown while hovering a Snap Layout pane."""
 
@@ -346,9 +356,7 @@ class SnapPreviewOutline:
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.window.set_name("snap-preview-outline")
         self.window.set_title("Kali UX Snap Preview")
-        from kali_ux.features.snap_assist.hover_watcher import configure_flyout_window
-
-        configure_flyout_window(self.window, Gdk)
+        _configure_nonfocus_window(self.window, Gdk)
         self.window.set_app_paintable(True)
         screen = Gdk.Screen.get_default()
         try:
@@ -424,9 +432,7 @@ class SnapLayoutPicker:
         self.window.set_name("kali-ux-popup")
         self.window.set_app_paintable(True)
         if flyout_mode:
-            from kali_ux.features.snap_assist.hover_watcher import configure_flyout_window
-
-            configure_flyout_window(self.window, Gdk)
+            _configure_nonfocus_window(self.window, Gdk)
         else:
             self.window.set_decorated(False)
             self.window.set_keep_above(True)
@@ -911,204 +917,9 @@ def run_snap_watcher() -> int:
             )
         return True
 
-    from kali_ux.core.config import load_config as load_kali_config
-    from kali_ux.features.snap_assist.hover_watcher import (
-        GtkWindowFlyout,
-        SnapButtonHoverWatcher,
-    )
-    from kali_ux.features.snap_assist.hover_zone import (
-        ButtonMetrics,
-        HoverIntent,
-        flyout_position,
-    )
-
-    try:
-        kali_cfg = load_kali_config().get("window", {})
-    except (OSError, ValueError):
-        kali_cfg = {}
-    metrics = ButtonMetrics(
-        center_from_right=kali_cfg.get("snap_button_center_from_right"),
-        padding=int(kali_cfg.get("snap_hover_padding_px", 3)),
-    )
-    intent = HoverIntent(
-        dwell_ms=int(kali_cfg.get("snap_hover_dwell_ms", 450)),
-        grace_ms=int(kali_cfg.get("snap_hover_grace_ms", 300)),
-        hit_padding=metrics.padding,
-    )
-
-    def _flyout_factory(target, workarea, gap, notify_closed):
-        wa_tuple = (workarea.x, workarea.y, workarea.width, workarea.height)
-
-        def _on_choose(template: SnapTemplate, zone: SnapZone) -> None:
-            notify_closed()
-            watcher.suppress_next()
-            geom = zone_geometry(zone, wa_tuple)
-            if geom is None:
-                return
-            xid = target.window_id
-            snap.window_service.unmaximize(hex(xid))
-            if not snap.window_service.set_geometry(hex(xid), *geom):
-                return
-            screen.force_update()
-            live = next(
-                (w for w in (screen.get_windows() or []) if int(w.get_xid()) == xid), None
-            )
-            if live is not None:
-                activate_window(live, Gdk)
-
-            rem = list(complementary_zones(template, zone))
-            if rem:
-                _chain_remaining_zones(
-                    Gtk,
-                    Gdk,
-                    Wnck,
-                    cfg,
-                    snap,
-                    screen,
-                    wa_tuple,
-                    rem,
-                    {xid},
-                    suppress_fn=watcher.suppress_next,
-                )
-
-        picker = SnapLayoutPicker(
-            Gtk,
-            Gdk,
-            cfg,
-            _on_choose,
-            on_close=notify_closed,
-            flyout_mode=True,
-            work_area=wa_tuple,
-            GLib=GLib,
-        )
-        _min_req, nat_req = picker.window.get_preferred_size()
-        fw = max(360, nat_req.width)
-        fh = max(168, nat_req.height)
-        fx, fy = flyout_position(target.button, (fw, fh), workarea, gap=gap)
-        picker.show(anchor_pos=(fx, fy))
-        return GtkWindowFlyout(picker.window, on_close=picker.hide)
-
-    hover_watcher = SnapButtonHoverWatcher(
-        Gtk, Gdk, GLib, Wnck, _flyout_factory, metrics=metrics, intent=intent
-    )
-    hover_watcher.start()
-
-    drag_tracker = TopDragBarTracker()
-    drag_bar_holder: dict[str, object] = {"picker": None, "target_xid": None}
-
-    def _close_drag_bar() -> None:
-        picker = drag_bar_holder["picker"]
-        if picker is not None:
-            drag_bar_holder["picker"] = None
-            drag_bar_holder["target_xid"] = None
-            picker.hide()
-        drag_tracker.notify_closed()
-
-    def _poll_drag_bar() -> bool:
-        display = Gdk.Display.get_default()
-        seat = display.get_default_seat() if display else None
-        pointer = seat.get_pointer() if seat else None
-        if pointer is None:
-            return True
-        _scr, px, py = pointer.get_position()
-        px, py = int(px), int(py)
-        root = Gdk.get_default_root_window()
-        dragging = False
-        if root is not None:
-            try:
-                _win, _rx, _ry, mask = root.get_pointer()
-                dragging = bool(mask & Gdk.ModifierType.BUTTON1_MASK)
-            except Exception:
-                dragging = False
-        monitor = display.get_monitor_at_point(px, py) if display else None
-        if monitor is None and display is not None:
-            monitor = display.get_primary_monitor() or display.get_monitor(0)
-        if monitor is None:
-            return True
-        rect = (
-            monitor.get_workarea()
-            if hasattr(monitor, "get_workarea")
-            else monitor.get_geometry()
-        )
-        wa_tuple = (int(rect.x), int(rect.y), int(rect.width), int(rect.height))
-
-        bar_rect = None
-        picker = drag_bar_holder["picker"]
-        if picker is not None:
-            bx, by = picker.window.get_position()
-            bw, bh = picker.window.get_size()
-            bar_rect = Rect(int(bx), int(by), int(bw), int(bh))
-
-        action = drag_tracker.update((px, py), dragging, wa_tuple, bar_rect)
-        if action == "show" and drag_bar_holder["picker"] is None:
-            screen.force_update()
-            active = screen.get_active_window()
-            if active is None or active.is_skip_tasklist():
-                drag_tracker.notify_closed()
-                return True
-            target_xid = int(active.get_xid())
-            drag_bar_holder["target_xid"] = target_xid
-
-            def _on_drag_choose(template: SnapTemplate, zone: SnapZone) -> None:
-                _close_drag_bar()
-                watcher.suppress_next()
-                geom = zone_geometry(zone, wa_tuple)
-                if geom is None:
-                    return
-                snap.window_service.unmaximize(hex(target_xid))
-                if not snap.window_service.set_geometry(hex(target_xid), *geom):
-                    return
-                screen.force_update()
-                live = next(
-                    (w for w in (screen.get_windows() or []) if int(w.get_xid()) == target_xid),
-                    None,
-                )
-                if live is not None:
-                    activate_window(live, Gdk)
-                rem = list(complementary_zones(template, zone))
-                if rem:
-                    _chain_remaining_zones(
-                        Gtk,
-                        Gdk,
-                        Wnck,
-                        cfg,
-                        snap,
-                        screen,
-                        wa_tuple,
-                        rem,
-                        {target_xid},
-                        suppress_fn=watcher.suppress_next,
-                    )
-
-            bar_picker = SnapLayoutPicker(
-                Gtk,
-                Gdk,
-                cfg,
-                _on_drag_choose,
-                on_close=_close_drag_bar,
-                flyout_mode=True,
-                bar_mode=True,
-                work_area=wa_tuple,
-                GLib=GLib,
-            )
-            _min_r, nat_r = bar_picker.window.get_preferred_size()
-            bx, by = top_bar_position((max(360, nat_r.width), max(84, nat_r.height)), wa_tuple)
-            bar_picker.show(anchor_pos=(bx, by))
-            drag_bar_holder["picker"] = bar_picker
-        elif action == "hide":
-            _close_drag_bar()
-        return True
-
-    GLib.timeout_add(90, _poll_drag_bar)
     GLib.timeout_add(350, _poll)
-    signal.signal(
-        signal.SIGINT, lambda *_: (hover_watcher.stop(), _close_drag_bar(), Gtk.main_quit())
-    )
-    signal.signal(
-        signal.SIGTERM, lambda *_: (hover_watcher.stop(), _close_drag_bar(), Gtk.main_quit())
-    )
-    print("Snap Assist edge-tile + maximize-hover + top-bar watcher running (Ctrl+C to stop)...")
+    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
+    print("Snap Assist edge-tile watcher running (Ctrl+C to stop)...")
     Gtk.main()
-    hover_watcher.stop()
-    _close_drag_bar()
     return 0

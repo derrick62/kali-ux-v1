@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import sys
 
 from kali_ux.features.focus_tools.service import FocusMode
 from kali_ux.features.quick_panel.actions import ACTIONS
@@ -215,8 +218,28 @@ class QuickPanelPopup:
             btn.set_label("Focus: On" if self.focus.active else "Focus Mode")
             return
         if want:
-            self.focus.enable(duration_minutes=25)
-            btn.set_label("Focus: On (25m)")
+            if self.focus.enable(duration_minutes=25):
+                btn.set_label("Focus: On (25m)")
+                exe = shutil.which("kali-ux")
+                argv = (
+                    [exe, "focus", "--timer", "25"]
+                    if exe
+                    else [sys.executable, "-m", "kali_ux", "focus", "--timer", "25"]
+                )
+                try:
+                    subprocess.Popen(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        close_fds=True,
+                    )
+                except OSError:
+                    pass
+            else:
+                btn.set_active(False)
+                btn.set_label("Focus Mode")
         else:
             self.focus.disable()
             btn.set_label("Focus Mode")

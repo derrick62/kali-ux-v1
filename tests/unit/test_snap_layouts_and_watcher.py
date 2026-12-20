@@ -1,10 +1,4 @@
 from kali_ux.cli import build_parser, main as cli_main
-from kali_ux.features.snap_assist.drag_bar import (
-    TopDragBarTracker,
-    is_in_top_drag_zone,
-    top_bar_position,
-)
-from kali_ux.features.snap_assist.hover_zone import Rect
 from kali_ux.features.snap_assist.layouts import (
     SNAP_TEMPLATES,
     complementary_zones,
@@ -78,21 +72,3 @@ def test_templates_for_work_area_adapts_to_portrait_compact_and_full_displays():
     # Portrait (h > w) prioritizes stacked top/bottom
     portrait_ids = [t.template_id for t in templates_for_work_area((0, 28, 1080, 1892))]
     assert portrait_ids[0] == "stacked"
-
-
-def test_top_drag_bar_tracker_opens_only_on_top_center_drag():
-    wa = (0, 28, 1920, 1052)
-    assert is_in_top_drag_zone((960, 32), wa) is True
-    assert is_in_top_drag_zone((100, 32), wa) is False  # top-left corner is not top-center
-    assert top_bar_position((600, 90), wa) == (660, 34)
-
-    tracker = TopDragBarTracker()
-    # Normal pointer hover at top-center without dragging does NOT open
-    assert tracker.update((960, 32), False, wa) == "none"
-    # Dragging into top-center opens Snap Bar
-    assert tracker.update((960, 32), True, wa) == "show"
-    bar_rect = Rect(660, 34, 600, 90)
-    # Dragging down into the bar keeps it open
-    assert tracker.update((800, 80), True, wa, bar_rect) == "none"
-    # Releasing outside hides it
-    assert tracker.update((200, 400), False, wa, bar_rect) == "hide"

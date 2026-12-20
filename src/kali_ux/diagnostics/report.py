@@ -24,7 +24,7 @@ def _remediation_hints(platform: dict, providers: list[dict], pending_focus: boo
     if pending_focus:
         hints.append(
             "An unrecovered Focus Mode session marker was found. Open Kali UX or run "
-            "FocusMode.recover_if_needed() to restore notification settings."
+            "kali-ux focus --recover to restore notification settings."
         )
     return hints
 
@@ -71,7 +71,6 @@ def build_report() -> dict:
         "notes": [
             "No system settings were changed.",
             "Feature preferences do not start background services.",
-            "Gesture input is not started automatically.",
             "Window thumbnails are captured on demand in the local X11 session "
             "and are not persisted.",
             "Other gesture handlers are reported but never disabled or reconfigured automatically.",

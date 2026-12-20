@@ -1,40 +1,23 @@
 from pathlib import Path
 
 from kali_ux.ui.app import KaliUXWindow, main
-from kali_ux.ui.pages import applications, clipboard, productivity, settings, windows
+from kali_ux.ui.pages import settings, windows
 
 
 def test_control_center_implements_every_callback_used_by_page_builders():
     required = {
-        "refresh_apps",
-        "render_apps",
-        "_launch_first_app",
-        "_launch_app_row",
-        "launch_app",
-        "_clipboard_changed",
-        "_on_clipboard_text",
-        "render_clipboard",
-        "clear_clipboard",
-        "copy_clipboard",
-        "start_focus_session",
-        "disable_focus",
-        "capture_layout",
-        "restore_layout",
-        "delete_layout",
+        "_on_feature_switch",
         "show_task_view",
         "refresh_windows",
         "snap_active",
         "snap_target_window",
         "_render_snap_suggestions",
         "bind_snap_shortcuts",
-        "bind_launcher_shortcut",
-        "bind_clipboard_shortcut",
         "bind_quick_panel_shortcut",
         "open_quick_panel",
-        "update_clipboard_exclusions",
         "refresh_quick_status",
-        "toggle_quick_mute",
-        "toggle_quick_wifi",
+        "start_focus_session",
+        "disable_focus",
         "_update_focus_status_label",
         "show_gesture_conflicts",
         "show_diagnostics",
@@ -45,6 +28,7 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         "toggle_swipeswitch",
         "stop_swipeswitch",
         "restart_swipeswitch",
+        "toggle_swipeswitch_autostart",
         "save_swipeswitch_settings",
         "reset_swipeswitch_settings",
         "available_touchpad_devices",
@@ -55,10 +39,10 @@ def test_control_center_implements_every_callback_used_by_page_builders():
     assert all(
         callable(getattr(module, name, None))
         for module, name in (
-            (applications, "launcher"),
-            (clipboard, "clipboard"),
-            (productivity, "productivity"),
             (settings, "gestures"),
+            (settings, "quick_panel_focus"),
+            (settings, "diagnostics_page"),
+            (settings, "about"),
             (windows, "windows"),
         )
     )

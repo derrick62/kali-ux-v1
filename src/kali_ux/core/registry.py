@@ -39,28 +39,6 @@ FEATURES = (
         ("X11", "xfwm4", "wmctrl"),
     ),
     Feature(
-        "clipboard_history",
-        "Clipboard History",
-        "Opt-in, bounded, session-only clipboard text history",
-        "prototype",
-        ("X11", "GTK clipboard"),
-        lifecycle_mode="session",
-    ),
-    Feature(
-        "quick_panel", "Quick Panel", "Shortcuts to existing XFCE controls", "prototype", ("XFCE",)
-    ),
-    Feature(
-        "focus_tools",
-        "Focus Tools",
-        "Optional do-not-disturb and focus session controls",
-        "prototype",
-        ("XFCE", "xfconf-query"),
-        lifecycle_mode="session",
-    ),
-    Feature(
-        "launcher", "Application Launcher", "Desktop-entry search and launch", "prototype", ("gio",)
-    ),
-    Feature(
         "window_peek",
         "Window Peek",
         "Best-effort window preview capability",
@@ -68,11 +46,19 @@ FEATURES = (
         ("X11", "GTK3", "libwnck", "GdkX11"),
     ),
     Feature(
-        "layout_memory",
-        "Layout Memory",
-        "Save and restore best-effort window geometry",
+        "quick_panel",
+        "Quick Panel",
+        "Floating Action-Center-style audio, network, brightness, and power controls",
         "prototype",
-        ("X11", "wmctrl"),
+        ("XFCE",),
+    ),
+    Feature(
+        "focus_tools",
+        "Focus Tools",
+        "Reversible Do-Not-Disturb and timed focus sessions",
+        "prototype",
+        ("XFCE", "xfconf-query"),
+        lifecycle_mode="session",
     ),
 )
 

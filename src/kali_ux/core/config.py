@@ -18,18 +18,10 @@ DEFAULTS: dict[str, Any] = {
             "window_switcher",
             "window_overview",
             "snap_assist",
-            "clipboard_history",
+            "window_peek",
             "quick_panel",
             "focus_tools",
-            "launcher",
-            "window_peek",
-            "layout_memory",
         )
-    },
-    "clipboard": {
-        "max_items": 50,
-        "max_item_bytes": 65536,
-        "persist": False,
     },
 }
 
@@ -54,16 +46,6 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
                 raise ValueError(f"Feature configuration '{feature}' must be an object")
             if "enabled" in settings and type(settings["enabled"]) is not bool:
                 raise ValueError(f"features.{feature}.enabled must be a boolean")
-    if "clipboard" in data:
-        for key, maximum in (("max_items", 500), ("max_item_bytes", 1048576)):
-            value = data["clipboard"].get(key, DEFAULTS["clipboard"][key])
-            if type(value) is not int or not 1 <= value <= maximum:
-                raise ValueError(f"clipboard.{key} must be an integer between 1 and {maximum}")
-        if "persist" in data["clipboard"]:
-            if type(data["clipboard"]["persist"]) is not bool:
-                raise ValueError("clipboard.persist must be a boolean")
-            if data["clipboard"]["persist"]:
-                raise ValueError("persistent clipboard history is not supported in this release")
 
     merged = json.loads(json.dumps(DEFAULTS))
     for key, value in data.items():

@@ -19,22 +19,26 @@ def build_parser():
     sub.add_parser("status", help="Show platform and feature capability report")
     sub.add_parser("init", help="Create a private default configuration")
     sub.add_parser("features", help="List bundled features")
-    sub.add_parser("launcher", help="Open the floating Quick Application Launcher")
     sub.add_parser("panel", help="Open the floating Quick Panel")
-    sub.add_parser("clipboard", help="Open the floating Clipboard History popup")
     focus = sub.add_parser("focus", help="Enable, disable, or recover Focus Mode (DND)")
     focus.add_argument(
         "minutes",
         nargs="?",
         type=int,
         default=None,
-        help="Optional timed focus session duration in minutes (blocks until complete)",
+        help="Optional timed focus session duration in minutes",
     )
     focus.add_argument("--off", action="store_true", help="Restore notifications")
     focus.add_argument(
         "--recover",
         action="store_true",
         help="Recover Focus Mode state after an unclean exit",
+    )
+    focus.add_argument(
+        "--timer",
+        type=int,
+        default=None,
+        help="Internal background timer: wait N minutes then restore notifications if still active",
     )
     snap = sub.add_parser("snap", help="Snap the active window or open Snap Layout Picker")
     snap.add_argument(
@@ -52,12 +56,7 @@ def build_parser():
     snap.add_argument(
         "--watch",
         action="store_true",
-        help="Watch for xfwm4 edge-tiles and maximize-button hover flyouts",
-    )
-    snap.add_argument(
-        "--calibrate",
-        action="store_true",
-        help="Measure the maximize button position for the active xfwm4 theme",
+        help="Watch for xfwm4 edge-tiles and offer Snap Assist",
     )
     swipe = sub.add_parser("swipeswitch", help="Start or check the SwipeSwitch X11/GTK3 interface")
     swipe.add_argument("--check", action="store_true", help="Check X11, GTK and touchpad access")
@@ -117,24 +116,23 @@ def main(argv: list[str] | None = None) -> int:
         if a.config:
             forwarded.extend(("--config", a.config))
         return run_switcher(forwarded)
-    if a.command == "launcher":
-        from kali_ux.features.launcher.popup import run_launcher_popup
-
-        return run_launcher_popup()
     if a.command == "panel":
         from kali_ux.features.quick_panel.popup import run_quick_panel_popup
 
         return run_quick_panel_popup()
-    if a.command == "clipboard":
-        from kali_ux.features.clipboard_history.popup import run_clipboard_popup
-
-        return run_clipboard_popup()
     if a.command == "focus":
         import time
 
         from kali_ux.features.focus_tools.service import FocusMode
 
         fm = FocusMode()
+        if a.timer is not None:
+            if a.timer <= 0:
+                return 2
+            time.sleep(a.timer * 60)
+            if fm.sync_from_recovery():
+                fm.disable()
+            return 0
         if a.recover:
             ok = fm.recover_if_needed()
             print("Focus Mode recovered." if ok else "Could not recover Focus Mode.")
@@ -163,10 +161,6 @@ def main(argv: list[str] | None = None) -> int:
         print("Focus Mode enabled.")
         return 0
     if a.command == "snap":
-        if a.calibrate:
-            from kali_ux.features.snap_assist.hover_watcher import calibrate
-
-            return calibrate()
         from kali_ux.features.snap_assist.overlay import run_snap_command, run_snap_watcher
 
         if a.watch:

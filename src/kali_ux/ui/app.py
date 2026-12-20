@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 from kali_ux.control_center.controller import ControlCenterController
@@ -21,19 +19,16 @@ from kali_ux.core.lifecycle import ProcessLifecycleHandler
 from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.diagnostics.report import build_report
-from kali_ux.features.clipboard_history.service import ClipboardHistory
 from kali_ux.features.focus_tools.service import FocusLifecycleHandler, FocusMode
-from kali_ux.features.launcher.service import ApplicationLauncher
-from kali_ux.features.layout_memory.service import LayoutMemory
 from kali_ux.features.quick_panel.service import QuickPanelService
 from kali_ux.features.snap_assist.overlay import SnapAssistOverlay
 from kali_ux.features.snap_assist.service import SnapService
 from kali_ux.features.window_peek.service import WindowPeek
-from kali_ux.features.window_switcher.engine.activator import activate_window
 from kali_ux.features.window_switcher.autostart import (
     is_autostart_enabled,
     set_autostart_enabled,
 )
+from kali_ux.features.window_switcher.engine.activator import activate_window
 from kali_ux.features.window_switcher.engine.config import (
     Config as SwipeSwitchConfig,
     load_config as load_swipeswitch_config,
@@ -44,25 +39,11 @@ from kali_ux.features.window_switcher.engine.task_view import TaskView
 from kali_ux.features.window_switcher.process import SwipeSwitchProcess
 from kali_ux.platform.commands import start_command
 from kali_ux.platform.gtk import load_gtk3
-from kali_ux.ui.pages.applications import launcher as build_launcher_page
-from kali_ux.ui.pages.clipboard import clipboard as build_clipboard_page
-from kali_ux.ui.pages.features import features as build_features_page
-from kali_ux.ui.pages.home import home as build_home_page
-from kali_ux.ui.pages.productivity import productivity as build_productivity_page
 from kali_ux.ui.pages.settings import (
     about as build_about_page,
-)
-from kali_ux.ui.pages.settings import (
-    appearance as build_appearance_page,
-)
-from kali_ux.ui.pages.settings import (
     diagnostics_page as build_diagnostics_page,
-)
-from kali_ux.ui.pages.settings import (
     gestures as build_gestures_page,
-)
-from kali_ux.ui.pages.settings import (
-    privacy as build_privacy_page,
+    quick_panel_focus as build_quick_panel_focus_page,
 )
 from kali_ux.ui.pages.windows import windows as build_windows_page
 
@@ -79,11 +60,6 @@ class KaliUXWindow:
         self.controller = ControlCenterController(self.model)
         self.config = self.model.config
         self._feature_controls = {}
-        clipboard_config = self.config.get("clipboard", {})
-        self.clipboard = ClipboardHistory(
-            max_items=clipboard_config.get("max_items", 50),
-            max_item_bytes=clipboard_config.get("max_item_bytes", 65536),
-        )
         self.focus = FocusMode()
         self.controller.recover_unclean_focus(self.focus)
         self.model.register_lifecycle_handler(
@@ -117,8 +93,6 @@ class KaliUXWindow:
         self._swipeswitch_stop_requested = False
         self.swipeswitch_button = None
         self.swipeswitch_config = load_swipeswitch_config()
-        self.layouts = LayoutMemory()
-        self.launcher = ApplicationLauncher()
         self.snap = SnapService()
         self.quick_panel = QuickPanelService()
         if application is not None:
@@ -173,7 +147,7 @@ class KaliUXWindow:
         header.pack_end(quick_btn, False, False, 0)
         root.pack_start(header, False, False, 0)
         subtitle = Gtk.Label(
-            label="A unified set of thoughtful desktop interactions for XFCE on X11."
+            label="SwipeSwitch gesture navigation and clean Snap Assist for XFCE on X11."
         )
         subtitle.set_halign(Gtk.Align.START)
         subtitle.get_style_context().add_class("muted")
@@ -198,31 +172,20 @@ class KaliUXWindow:
         stack_scroll.add(self.stack)
         content.pack_start(stack_scroll, True, True, 0)
 
-        build_home_page(self)
-        build_features_page(self)
-        build_windows_page(self)
-        build_clipboard_page(self)
-        build_launcher_page(self)
-        build_productivity_page(self)
-        build_appearance_page(self)
         build_gestures_page(self)
-        build_privacy_page(self)
+        build_windows_page(self)
+        build_quick_panel_focus_page(self)
         build_diagnostics_page(self)
         build_about_page(self)
         self._apply_feature_preferences()
         self._set_swipeswitch_button(self.swipeswitch_process.running)
         footer = Gtk.Label(
-            label=(
-                "Prototype · X11 / XFCE · Window manager remains xfwm4 · "
-                "No background listeners started automatically"
-            )
+            label="X11 / XFCE · Window manager remains xfwm4"
         )
         footer.get_style_context().add_class("muted")
         footer.set_halign(Gtk.Align.START)
         root.pack_start(footer, False, False, 0)
         self.window.show_all()
-        self.clipboard_backend = self.Gtk.Clipboard.get(self.Gdk.SELECTION_CLIPBOARD)
-        self.clipboard_backend.connect("owner-change", self._clipboard_changed)
 
     def _detect_design_tokens(self):
         reduced = False
@@ -319,73 +282,8 @@ class KaliUXWindow:
         parent.pack_start(box, False, False, 0)
         return box
 
-    def render_features(self):
-        if not hasattr(self, "feature_rows"):
-            return
-        for child in self.feature_rows.get_children():
-            self.feature_rows.remove(child)
-        feature_pages = {
-            "window_switcher": "gestures",
-            "window_overview": "windows",
-            "snap_assist": "windows",
-            "window_peek": "windows",
-            "clipboard_history": "clipboard",
-            "launcher": "applications",
-            "quick_panel": "productivity",
-            "focus_tools": "productivity",
-            "layout_memory": "productivity",
-        }
-        status_labels = {
-            "running": "Active",
-            "enabled": "Ready",
-            "available": "Off",
-            "unavailable": "Needs setup",
-            "enabled · unavailable": "Needs setup",
-            "unhealthy": "Needs attention",
-            "running · unhealthy": "Needs attention",
-            "planned": "Planned",
-        }
-        for feature in self.model.rows():
-            card = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=12)
-            card.get_style_context().add_class("panel")
-            details = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
-            title = self.Gtk.Label(label=feature["title"])
-            title.set_halign(self.Gtk.Align.START)
-            title.set_markup(f"<b>{feature['title']}</b>")
-            description = self.Gtk.Label(label=feature["description"])
-            description.set_line_wrap(True)
-            description.set_halign(self.Gtk.Align.START)
-            description.get_style_context().add_class("muted")
-            friendly = status_labels.get(feature["state"], feature["state"])
-            status_text = f"Status: {friendly}"
-            if feature["missing_requirements"]:
-                status_text += " · Missing: " + ", ".join(feature["missing_requirements"])
-            status = self.Gtk.Label(label=status_text)
-            status.set_halign(self.Gtk.Align.START)
-            status.get_style_context().add_class("muted")
-            details.pack_start(title, False, False, 0)
-            details.pack_start(description, False, False, 0)
-            details.pack_start(status, False, False, 0)
-            toggle = self.Gtk.Switch()
-            toggle.set_active(feature["enabled"])
-            toggle.set_sensitive(feature["can_enable"])
-            toggle.set_valign(self.Gtk.Align.CENTER)
-            toggle.connect(
-                "notify::active",
-                lambda widget, _pspec, key=feature["key"]: self.set_feature_enabled(
-                    key, widget.get_active(), widget
-                ),
-            )
-            card.pack_start(details, True, True, 0)
-            card.pack_end(toggle, False, False, 0)
-            target_page = feature_pages.get(feature["key"])
-            if target_page and feature["enabled"] and feature["available"]:
-                configure = self.Gtk.Button(label="Configure")
-                configure.set_valign(self.Gtk.Align.CENTER)
-                configure.connect("clicked", lambda _b, p=target_page: self.show_page(p))
-                card.pack_end(configure, False, False, 0)
-            self.feature_rows.pack_start(card, False, False, 0)
-        self.feature_rows.show_all()
+    def _on_feature_switch(self, widget, _pspec, key):
+        self.set_feature_enabled(key, bool(widget.get_active()), widget)
 
     def set_feature_enabled(self, key, enabled, widget):
         try:
@@ -396,12 +294,6 @@ class KaliUXWindow:
             self.notify(str(exc))
             return
         self.config = self.model.config
-        if not enabled and key == "clipboard_history":
-            if hasattr(self, "capture_toggle"):
-                self.capture_toggle.set_active(False)
-            self.clipboard.clear()
-            if hasattr(self, "clip_list"):
-                self.render_clipboard()
         if not enabled and key == "focus_tools" and self.focus.active:
             self._cancel_focus_timer()
             if not self.focus.disable():
@@ -411,14 +303,12 @@ class KaliUXWindow:
         elif key in {"window_overview", "window_peek"} and self.swipeswitch_process.running:
             if not self.swipeswitch_process.reload():
                 self.notify("SwipeSwitch could not reload the updated feature preferences.")
-        self.render_features()
         self._apply_feature_preferences()
-        self.notify("Feature preference saved. No background service was started.")
+        self.notify("Feature preference saved.")
 
     def refresh_diagnostics(self):
         try:
             self.model.refresh_capabilities()
-            self.render_features()
             self._apply_feature_preferences()
         except (OSError, ValueError) as exc:
             self.notify(f"Capability refresh failed: {exc}")
@@ -574,12 +464,6 @@ class KaliUXWindow:
             "Snap Assist",
         )
 
-    def bind_launcher_shortcut(self):
-        self._bind_xfce_shortcuts({"<Super>space": "launcher"}, "Quick Launcher")
-
-    def bind_clipboard_shortcut(self):
-        self._bind_xfce_shortcuts({"<Super>v": "clipboard"}, "Clipboard History")
-
     def bind_quick_panel_shortcut(self):
         self._bind_xfce_shortcuts({"<Super>a": "panel"}, "Quick Panel")
 
@@ -701,147 +585,6 @@ class KaliUXWindow:
     def _activate_live_window(self, selected):
         return self._activate_live_xid(int(selected.get_xid()))
 
-    def _clipboard_changed(self, clipboard, _event):
-        if not hasattr(self, "capture_toggle") or not self.capture_toggle.get_active():
-            return
-        feature = self.model.get_feature("clipboard_history")
-        if not feature["enabled"] or not feature["available"]:
-            return
-        clipboard.request_text(self._on_clipboard_text, None)
-
-    def _on_clipboard_text(self, _clipboard, text, _user_data=None):
-        if not text or not hasattr(self, "capture_toggle"):
-            return
-        if not self.capture_toggle.get_active():
-            return
-        if self.clipboard.add(text):
-            self.render_clipboard()
-
-    def render_clipboard(self):
-        if not hasattr(self, "clip_list"):
-            return
-        for child in self.clip_list.get_children():
-            self.clip_list.remove(child)
-        query = self.clip_query.get_text() if hasattr(self, "clip_query") else ""
-        clips = self.clipboard.search(query)
-        if not clips:
-            empty = self.Gtk.Label(label="No clipboard entries yet.")
-            empty.set_halign(self.Gtk.Align.START)
-            empty.get_style_context().add_class("muted")
-            row = self.Gtk.ListBoxRow()
-            row.add(empty)
-            self.clip_list.add(row)
-        for clip in clips:
-            row = self.Gtk.ListBoxRow()
-            content = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=10)
-            content.set_border_width(8)
-            details = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=3)
-            preview = clip.text.replace("\n", " ").replace("\r", " ")[:220]
-            label = self.Gtk.Label(label=preview)
-            label.set_halign(self.Gtk.Align.START)
-            label.set_xalign(0)
-            label.set_line_wrap(True)
-            label.set_max_width_chars(72)
-            details.pack_start(label, False, False, 0)
-            timestamp = datetime.fromtimestamp(clip.captured_at).strftime("%H:%M:%S")
-            badge = f"{timestamp} · Pinned" if clip.pinned else timestamp
-            time_label = self.Gtk.Label(label=badge)
-            time_label.set_halign(self.Gtk.Align.START)
-            time_label.get_style_context().add_class("muted")
-            details.pack_start(time_label, False, False, 0)
-            pin_button = self.Gtk.Button(label="Unpin" if clip.pinned else "Pin")
-            pin_button.connect(
-                "clicked",
-                lambda _b, d=clip.digest, p=not clip.pinned: (
-                    self.clipboard.pin(d, p),
-                    self.render_clipboard(),
-                ),
-            )
-            copy_button = self.Gtk.Button(label="Copy")
-            copy_button.connect(
-                "clicked", lambda _button, value=clip.text: self.copy_clipboard(value)
-            )
-            content.pack_start(details, True, True, 0)
-            content.pack_end(copy_button, False, False, 0)
-            content.pack_end(pin_button, False, False, 0)
-            row.add(content)
-            self.clip_list.add(row)
-        self.clip_list.show_all()
-
-    def clear_clipboard(self, *, keep_pinned: bool = False):
-        self.clipboard.clear(keep_pinned=keep_pinned)
-        self.render_clipboard()
-
-    def update_clipboard_exclusions(self):
-        raw = self.clip_exclusions.get_text() if hasattr(self, "clip_exclusions") else ""
-        classes = tuple(part.strip().casefold() for part in raw.split(",") if part.strip())
-        self.clipboard.excluded_classes = classes
-        self.notify(
-            "Updated excluded apps: " + (", ".join(classes) if classes else "none")
-        )
-        self.notify("Clipboard history cleared.")
-
-    def copy_clipboard(self, text):
-        self.clipboard_backend.set_text(text, -1)
-        self.notify("Clipboard entry copied.")
-
-    def refresh_apps(self):
-        count = self.launcher.refresh()
-        self.render_apps()
-        self.notify(f"Application list refreshed: {count} application(s) found.")
-
-    def render_apps(self):
-        if not hasattr(self, "app_list"):
-            return
-        for child in self.app_list.get_children():
-            self.app_list.remove(child)
-        self._app_row_entries = {}
-        query = self.app_search.get_text() if hasattr(self, "app_search") else ""
-        matches = self.launcher.search(query)[:80]
-        if not matches:
-            empty = self.Gtk.Label(label="No matching applications found.")
-            empty.set_halign(self.Gtk.Align.START)
-            empty.get_style_context().add_class("muted")
-            row = self.Gtk.ListBoxRow()
-            row.add(empty)
-            self.app_list.add(row)
-        for entry in matches:
-            row = self.Gtk.ListBoxRow()
-            self._app_row_entries[row] = entry
-            content = self.Gtk.Box(spacing=10)
-            content.set_border_width(6)
-            if entry.icon:
-                icon_path = Path(entry.icon).expanduser()
-                if icon_path.is_absolute() and icon_path.is_file():
-                    image = self.Gtk.Image.new_from_file(str(icon_path))
-                else:
-                    image = self.Gtk.Image.new_from_icon_name(entry.icon, self.Gtk.IconSize.DIALOG)
-                content.pack_start(image, False, False, 0)
-            labels = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=2)
-            name = self.Gtk.Label(label=entry.name)
-            name.set_halign(self.Gtk.Align.START)
-            name.set_xalign(0)
-            labels.pack_start(name, False, False, 0)
-            if entry.description:
-                description = self.Gtk.Label(label=entry.description)
-                description.set_halign(self.Gtk.Align.START)
-                description.set_xalign(0)
-                description.set_ellipsize(self.Pango.EllipsizeMode.END)
-                description.get_style_context().add_class("muted")
-                labels.pack_start(description, False, False, 0)
-            launch = self.Gtk.Button(label="Launch")
-            launch.connect("clicked", lambda _button, item=entry: self.launch_app(item))
-            content.pack_start(labels, True, True, 0)
-            content.pack_end(launch, False, False, 0)
-            row.add(content)
-            self.app_list.add(row)
-        self.app_list.show_all()
-
-    def _launch_first_app(self, *_args):
-        matches = self.launcher.search(self.app_search.get_text())
-        if matches:
-            self.launch_app(matches[0])
-
     def show_task_view(self):
         try:
             if not hasattr(self, "window_peek"):
@@ -873,20 +616,6 @@ class KaliUXWindow:
         self._dialog(
             "Gesture service conflicts", format_conflict_report(inspect_gesture_providers())
         )
-
-    def _launch_app_row(self, _listbox, row):
-        entry = self._app_row_entries.get(row)
-        if entry is not None:
-            self.launch_app(entry)
-
-    def launch_app(self, entry):
-        if not self.launcher.launch(entry):
-            self.notify(
-                f"Could not start {entry.name}. Check that gio is installed and "
-                "the desktop entry is valid."
-            )
-        else:
-            self.notify(f"Launch requested: {entry.name}")
 
     def _on_destroy(self, *_args):
         self._cancel_focus_timer()
@@ -980,13 +709,6 @@ class KaliUXWindow:
             )
         return self.GLib.SOURCE_REMOVE
 
-    def enable_focus(self):
-        self.notify(
-            "Focus mode enabled."
-            if self.focus.enable()
-            else "Could not enable focus mode; XFCE notification property may be unavailable."
-        )
-
     def disable_focus(self):
         self._cancel_focus_timer()
         self.notify(
@@ -994,62 +716,6 @@ class KaliUXWindow:
             if self.focus.disable()
             else "No saved focus-mode state to restore."
         )
-
-    def capture_layout(self):
-        name = self.layout_name.get_text().strip()
-        ok = self.layouts.capture(name)
-        self.refresh_layouts(name if ok else None)
-        self.notify(
-            "Layout saved." if ok else "Could not save layout; check wmctrl and the layout name."
-        )
-
-    def refresh_layouts(self, preferred=None):
-        selected = preferred or self.layout_combo.get_active_text()
-        names = self.layouts.names()
-        self.layout_combo.remove_all()
-        for name in names:
-            self.layout_combo.append_text(name)
-        if selected in names:
-            self.layout_combo.set_active(names.index(selected))
-        elif names:
-            self.layout_combo.set_active(0)
-
-        cards_box = getattr(self, "layout_cards_box", None)
-        if cards_box is None:
-            return
-        for child in cards_box.get_children():
-            cards_box.remove(child)
-        data = self.layouts._read()
-        for name in names:
-            entry = data.get(name)
-            win_list = entry.get("windows", []) if isinstance(entry, dict) else entry
-            count = len(win_list) if isinstance(win_list, list) else 0
-            card = self.Gtk.Box(spacing=8)
-            card.get_style_context().add_class("panel")
-            lbl = self.Gtk.Label(label=f"{name} ({count} window{'s' if count != 1 else ''})")
-            lbl.set_halign(self.Gtk.Align.START)
-            card.pack_start(lbl, True, True, 0)
-            restore_btn = self.Gtk.Button(label="Restore")
-            restore_btn.connect("clicked", lambda _b, n=name: self.restore_layout(n))
-            delete_btn = self.Gtk.Button(label="Delete")
-            delete_btn.connect("clicked", lambda _b, n=name: self.delete_layout(n))
-            self._bind_feature_control("layout_memory", restore_btn)
-            self._bind_feature_control("layout_memory", delete_btn)
-            card.pack_end(delete_btn, False, False, 0)
-            card.pack_end(restore_btn, False, False, 0)
-            cards_box.pack_start(card, False, False, 0)
-        cards_box.show_all()
-
-    def restore_layout(self, target_name=None):
-        name = target_name or self.layout_combo.get_active_text()
-        count = self.layouts.restore(name) if name else 0
-        self.notify(f"Requested geometry restoration for {count} matching window(s).")
-
-    def delete_layout(self, target_name=None):
-        name = target_name or self.layout_combo.get_active_text()
-        deleted = self.layouts.delete(name) if name else False
-        self.refresh_layouts()
-        self.notify("Layout deleted." if deleted else "Select a saved layout to delete.")
 
     def open_quick_panel(self):
         from kali_ux.features.quick_panel.popup import QuickPanelPopup
@@ -1096,16 +762,6 @@ class KaliUXWindow:
         if st.brightness_percent is not None:
             parts.append(f"Brightness: {st.brightness_percent}%")
         label.set_text(" · ".join(parts) if parts else "Inline status unavailable")
-
-    def toggle_quick_mute(self):
-        self.quick_panel.toggle_mute()
-        self.refresh_quick_status()
-
-    def toggle_quick_wifi(self):
-        current = self.quick_panel.wifi_status()
-        if current is not None:
-            self.quick_panel.set_wifi(not current)
-        self.refresh_quick_status()
 
     def open_config_folder(self):
         try:

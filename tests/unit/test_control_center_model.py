@@ -34,16 +34,16 @@ def test_model_reports_implementation_and_runtime_availability_separately(tmp_pa
 def test_model_persists_feature_preferences_atomically(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "kali_ux.control_center.model.detect",
-        lambda: {"x11": True, "wmctrl": True},
+        lambda: {"x11": True, "xfwm4": True, "wmctrl": True},
     )
     config_path = tmp_path / "config.json"
     model = ControlCenterModel(config_path)
 
-    updated = model.set_enabled("layout_memory", True)
+    updated = model.set_enabled("snap_assist", True)
 
     assert updated["enabled"] is True
     saved = json.loads(config_path.read_text(encoding="utf-8"))
-    assert saved["features"]["layout_memory"]["enabled"] is True
+    assert saved["features"]["snap_assist"]["enabled"] is True
     assert config_path.stat().st_mode & 0o777 == 0o600
     assert not list(tmp_path.glob(".config.json.*"))
 

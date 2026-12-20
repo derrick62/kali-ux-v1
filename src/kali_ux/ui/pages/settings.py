@@ -1,44 +1,49 @@
-"""GTK3 settings, privacy and diagnostics pages."""
+"""GTK3 SwipeSwitch, diagnostics, and about pages for the minimal Kali UX Control Center."""
 
 import shutil
 
 from kali_ux.features.window_switcher.autostart import is_autostart_enabled
 
 
-def appearance(app):
-    page = app._page("Appearance", "appearance")
-    app._card(
-        page,
-        "Visual preferences",
-        "The Control Center follows the active GTK desktop theme. Task View uses a "
-        "focused dark overlay for visual separation, while the dashboard remains theme-aware.",
-    )
-    app._card(
-        page, "Current interface", "GTK3 · Active desktop theme · Keyboard-accessible controls"
-    )
-
-
 def gestures(app):
-    page = app._page("Gestures", "gestures")
-    app._card(
+    page = app._page("SwipeSwitch", "gestures")
+    toggles_card = app._card(
         page,
-        "Gesture provider",
-        "SwipeSwitch uses one shared libinput listener after checking device readability; "
-        "known competing handlers are reported without being changed.",
+        "SwipeSwitch features",
+        "Enable SwipeSwitch, Task View, and Window Peek thumbnails. "
+        "Known competing gesture handlers are reported without being changed.",
     )
+    for key, label_text in (
+        ("window_switcher", "Enable SwipeSwitch (3- and 4-finger touchpad gestures)"),
+        ("window_overview", "Enable Task View (3-finger swipe up)"),
+        ("window_peek", "Enable Window Peek thumbnails"),
+    ):
+        feature = app.model.get_feature(key)
+        row = app.Gtk.Box(spacing=10)
+        lbl = app.Gtk.Label(label=label_text)
+        lbl.set_halign(app.Gtk.Align.START)
+        sw = app.Gtk.Switch()
+        sw.set_active(bool(feature["enabled"]))
+        sw.set_sensitive(bool(feature["available"] or feature["enabled"]))
+        sw.connect("notify::active", app._on_feature_switch, key)
+        row.pack_start(lbl, True, True, 0)
+        row.pack_end(sw, False, False, 0)
+        toggles_card.pack_start(row, False, False, 0)
+
     providers = [
         name for name in ("touchegg", "libinput-gestures", "fusuma", "gebaar") if shutil.which(name)
     ]
-    app._card(
-        page,
-        "Detected providers",
-        ", ".join(providers) if providers else "No supported external gesture provider detected.",
-    )
+    if providers:
+        app._card(
+            page,
+            "Detected external gesture providers",
+            ", ".join(providers) + " (reported only; Kali UX never modifies them).",
+        )
+
     status_card = app._card(
         page,
         "SwipeSwitch service",
-        "Gesture input is owned by one explicitly started service. Other handlers are "
-        "only reported; Kali UX never disables or reconfigures them automatically.",
+        "Start SwipeSwitch now or enable login startup so gestures work as soon as you sign in.",
     )
     app.swipeswitch_status_label = app.Gtk.Label(label="Status: Stopped")
     app.swipeswitch_status_label.set_halign(app.Gtk.Align.START)
@@ -157,22 +162,77 @@ def gestures(app):
     app._mark_swipeswitch_dirty(False)
 
 
-def privacy(app):
-    page = app._page("Privacy", "privacy")
-    app._card(
+def quick_panel_focus(app):
+    page = app._page("Quick Panel & Focus", "quick-panel")
+    toggles_card = app._card(
         page,
-        "Clipboard history",
-        "Clipboard capture is opt-in and held in memory only. Window previews are "
-        "captured locally on demand and are not persisted. Neither payloads nor titles "
-        "are written to diagnostic logs.",
+        "Quick Panel & Focus Mode",
+        "Floating Action-Center controls (audio, Wi-Fi, Bluetooth, brightness, power) "
+        "and reversible XFCE Do-Not-Disturb focus sessions.",
     )
-    app._button(page, "Open clipboard controls", lambda: app.show_page("clipboard"))
-    app._card(
+    for key, label_text in (
+        ("quick_panel", "Enable Quick Panel (floating popup & Super+A)"),
+        ("focus_tools", "Enable Focus Mode (Do-Not-Disturb & timed sessions)"),
+    ):
+        feature = app.model.get_feature(key)
+        row = app.Gtk.Box(spacing=10)
+        lbl = app.Gtk.Label(label=label_text)
+        lbl.set_halign(app.Gtk.Align.START)
+        sw = app.Gtk.Switch()
+        sw.set_active(bool(feature["enabled"]))
+        sw.set_sensitive(bool(feature["available"] or feature["enabled"]))
+        sw.connect("notify::active", app._on_feature_switch, key)
+        row.pack_start(lbl, True, True, 0)
+        row.pack_end(sw, False, False, 0)
+        toggles_card.pack_start(row, False, False, 0)
+
+    qp_card = app._card(
         page,
-        "Data collection",
-        "Kali UX does not collect telemetry. Clipboard persistence and automatic "
-        "sensitive-field detection are intentionally not implemented.",
+        "Quick Panel",
+        "Open the floating Quick Panel anywhere on your desktop or bind Super+A.",
     )
+    app.quick_status_label = app.Gtk.Label(label="")
+    app.quick_status_label.set_halign(app.Gtk.Align.START)
+    app.quick_status_label.get_style_context().add_class("muted")
+    qp_card.pack_start(app.quick_status_label, False, False, 0)
+    qp_actions = app.Gtk.Box(spacing=8)
+    page.pack_start(qp_actions, False, False, 0)
+    app._bind_feature_control(
+        "quick_panel",
+        app._button(qp_actions, "Open Quick Panel", app.open_quick_panel),
+    )
+    app._bind_feature_control(
+        "quick_panel",
+        app._button(qp_actions, "Bind Super+A shortcut", app.bind_quick_panel_shortcut),
+    )
+    app._button(qp_actions, "Refresh status", app.refresh_quick_status)
+    app.refresh_quick_status()
+
+    focus_card = app._card(
+        page,
+        "Focus Mode (Do Not Disturb)",
+        "Temporarily pauses XFCE desktop notifications and restores them when the timer ends.",
+    )
+    app.focus_status_label = app.Gtk.Label(label="Status: Notifications active")
+    app.focus_status_label.set_halign(app.Gtk.Align.START)
+    focus_card.pack_start(app.focus_status_label, False, False, 0)
+
+    focus_row = app.Gtk.Box(spacing=8)
+    page.pack_start(focus_row, False, False, 0)
+    focus_row.pack_start(app.Gtk.Label(label="Duration (min):"), False, False, 0)
+    app.focus_duration = app.Gtk.SpinButton.new_with_range(5, 180, 5)
+    app.focus_duration.set_value(25)
+    app._bind_feature_control("focus_tools", app.focus_duration)
+    focus_row.pack_start(app.focus_duration, False, False, 0)
+    app._bind_feature_control(
+        "focus_tools",
+        app._button(focus_row, "Start Focus session", app.start_focus_session),
+    )
+    app._bind_feature_control(
+        "focus_tools",
+        app._button(focus_row, "Restore notifications", app.disable_focus),
+    )
+    app._update_focus_status_label()
 
 
 def diagnostics_page(app):
@@ -180,11 +240,14 @@ def diagnostics_page(app):
     app._card(
         page,
         "Desktop health",
-        "Review detected platform capabilities, feature requirements and known "
-        "integration limitations. Diagnostics are read-only.",
+        "Review detected X11/XFCE capabilities, touchpad access, and gesture conflicts. "
+        "Diagnostics are read-only.",
     )
-    app._button(page, "View diagnostic report", app.show_diagnostics)
-    app._button(page, "Refresh detected capabilities", app.refresh_diagnostics)
+    row = app.Gtk.Box(spacing=8)
+    page.pack_start(row, False, False, 0)
+    app._button(row, "View diagnostic report", app.show_diagnostics)
+    app._button(row, "Refresh capabilities", app.refresh_diagnostics)
+    app._button(row, "Open config folder", app.open_config_folder)
 
 
 def about(app):
@@ -192,8 +255,8 @@ def about(app):
     app._card(
         page,
         "Kali UX",
-        "A modular desktop-experience enhancement suite for Kali Linux. "
-        "The initial target is XFCE on X11, with xfwm4 remaining the authoritative window manager.",
+        "Focused desktop interactions for Kali Linux XFCE on X11: "
+        "SwipeSwitch gesture navigation, clean Snap Assist window tiling, and minimal settings. "
+        "xfwm4 remains the authoritative window manager.",
     )
     app._button(page, "Show implementation status", app.show_status)
-    app._button(page, "Open configuration folder", app.open_config_folder)
