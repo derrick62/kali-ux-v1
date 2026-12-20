@@ -72,3 +72,66 @@ def test_templates_for_work_area_adapts_to_portrait_compact_and_full_displays():
     # Portrait (h > w) prioritizes stacked top/bottom
     portrait_ids = [t.template_id for t in templates_for_work_area((0, 28, 1080, 1892))]
     assert portrait_ids[0] == "stacked"
+
+
+def test_snap_edge_watcher_waits_for_drop_and_skips_occupied_pair():
+    wa = (0, 28, 1920, 1052)
+    tiled = []
+    watcher = SnapEdgeWatcher(lambda xid, preset, area: tiled.append((xid, preset, area)))
+
+    # While mouse button is still held (dragging), do not trigger
+    assert watcher.observe(101, (0, 28, 960, 1052), wa, pointer_dragging=True) is None
+    assert tiled == []
+
+    # On mouse release (drop), triggers once
+    assert watcher.observe(101, (0, 28, 960, 1052), wa, pointer_dragging=False) == "left"
+    assert tiled == [(101, "left", wa)]
+
+    # If the complementary side (right) is already occupied by another window, skip
+    assert (
+        watcher.observe(
+            102,
+            (0, 28, 960, 1052),
+            wa,
+            pointer_dragging=False,
+            other_windows=[(202, (960, 28, 960, 1052))],
+        )
+        is None
+    )
+    assert len(tiled) == 1
+
+
+def test_gtk_frame_extents_compensation_for_csd_windows():
+    from kali_ux.platform.commands import CommandResult
+    from kali_ux.platform.window_manager import X11WindowManager
+
+    calls = []
+
+    def runner(argv):
+        calls.append(argv)
+        if argv == ["xprop", "-id", "0x00000042", "_NET_FRAME_EXTENTS"]:
+            return CommandResult(True, 0, "_NET_FRAME_EXTENTS:  not found.\n")
+        if argv == ["xprop", "-id", "0x00000042", "_GTK_FRAME_EXTENTS"]:
+            return CommandResult(True, 0, "_GTK_FRAME_EXTENTS(CARDINAL) = 20, 20, 15, 25\n")
+        return CommandResult(True, 0, "")
+
+    wm = X11WindowManager(runner)
+    assert wm.set_geometry("0x00000042", 960, 28, 960, 1052) is True
+    assert ["wmctrl", "-ir", "0x00000042", "-e", "0,940,13,1000,1092"] in calls
+
+
+def test_snap_autostart_toggle(tmp_path):
+    from kali_ux.features.snap_assist.autostart import (
+        is_snap_autostart_enabled,
+        set_snap_autostart_enabled,
+        snap_autostart_desktop_path,
+    )
+
+    autostart_dir = tmp_path / "autostart"
+    assert not is_snap_autostart_enabled(autostart_dir)
+    assert set_snap_autostart_enabled(True, autostart_dir, which=lambda _n: "/usr/bin/kali-ux")
+    assert is_snap_autostart_enabled(autostart_dir)
+    text = snap_autostart_desktop_path(autostart_dir).read_text(encoding="utf-8")
+    assert "Exec=/usr/bin/kali-ux snap --watch" in text
+    assert not set_snap_autostart_enabled(False, autostart_dir)
+    assert not is_snap_autostart_enabled(autostart_dir)

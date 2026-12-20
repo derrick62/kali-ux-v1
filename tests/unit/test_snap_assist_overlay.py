@@ -33,6 +33,7 @@ def test_snap_window_unmaximizes_before_setting_geometry():
     assert calls == [
         ["wmctrl", "-ir", "0x1234", "-b", "remove,maximized_vert,maximized_horz"],
         ["xprop", "-id", "0x1234", "_NET_FRAME_EXTENTS"],
+        ["xprop", "-id", "0x1234", "_GTK_FRAME_EXTENTS"],
         ["wmctrl", "-ir", "0x1234", "-e", "0,960,0,960,1080"],
     ]
 

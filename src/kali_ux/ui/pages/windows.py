@@ -1,5 +1,6 @@
 """GTK3 Snap Assist and window overview page for the Kali UX Control Center."""
 
+from kali_ux.features.snap_assist.autostart import is_snap_autostart_enabled
 from kali_ux.features.snap_assist.diagrams import make_snap_diagram
 
 
@@ -22,6 +23,24 @@ def windows(app):
     toggle_row.pack_start(toggle_lbl, True, True, 0)
     toggle_row.pack_end(snap_sw, False, False, 0)
     snap_card.pack_start(toggle_row, False, False, 0)
+
+    app.snap_watcher_status_label = app.Gtk.Label(label="Edge watcher: Stopped")
+    app.snap_watcher_status_label.set_halign(app.Gtk.Align.START)
+    snap_card.pack_start(app.snap_watcher_status_label, False, False, 0)
+
+    watcher_row = app.Gtk.Box(spacing=8)
+    page.pack_start(watcher_row, False, False, 0)
+    app.snap_watcher_button = app._button(
+        watcher_row, "Start Edge Watcher", app.toggle_snap_watcher
+    )
+    app._bind_feature_control("snap_assist", app.snap_watcher_button)
+    app.snap_autostart_check = app.Gtk.CheckButton(
+        label="Start Snap Assist edge watcher automatically when I log in"
+    )
+    app.snap_autostart_check.set_active(is_snap_autostart_enabled())
+    app.snap_autostart_check.connect("toggled", lambda w: app.toggle_snap_autostart(w))
+    app._bind_feature_control("snap_assist", app.snap_autostart_check)
+    page.pack_start(app.snap_autostart_check, False, False, 0)
 
     target_row = app.Gtk.Box(spacing=8)
     page.pack_start(target_row, False, False, 0)

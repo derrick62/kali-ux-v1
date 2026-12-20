@@ -84,14 +84,35 @@ class X11WindowManager:
         left, right, top, bottom = (int(v) for v in match.groups())
         return left, right, top, bottom
 
+    def gtk_frame_extents(self, window_id: str) -> tuple[int, int, int, int] | None:
+        """Return (left, right, top, bottom) GTK CSD shadow extents via xprop."""
+        if not _WINDOW_ID.fullmatch(window_id):
+            return None
+        result = self._run(["xprop", "-id", window_id, "_GTK_FRAME_EXTENTS"])
+        if not result.available or result.returncode != 0:
+            return None
+        match = re.search(r"=\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)", result.stdout)
+        if not match:
+            return None
+        left, right, top, bottom = (int(v) for v in match.groups())
+        return left, right, top, bottom
+
     def set_geometry(self, window_id: str, x: int, y: int, width: int, height: int) -> bool:
         if not _WINDOW_ID.fullmatch(window_id) or width <= 0 or height <= 0:
             return False
         extents = self.frame_extents(window_id)
-        if extents is not None:
+        if extents is not None and any(extents):
             left, right, top, bottom = extents
             width = max(1, width - left - right)
             height = max(1, height - top - bottom)
+        else:
+            gtk_extents = self.gtk_frame_extents(window_id)
+            if gtk_extents is not None and any(gtk_extents):
+                left, right, top, bottom = gtk_extents
+                x -= left
+                y -= top
+                width += left + right
+                height += top + bottom
         result = self._run(["wmctrl", "-ir", window_id, "-e", f"0,{x},{y},{width},{height}"])
         return result.available and result.returncode == 0
 

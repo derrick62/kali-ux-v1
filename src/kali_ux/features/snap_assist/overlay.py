@@ -905,21 +905,65 @@ def run_snap_watcher() -> int:
         screen.force_update()
         active = screen.get_active_window()
         if active is not None and not active.is_skip_tasklist():
+            pointer_dragging = False
+            root = Gdk.get_default_root_window()
+            if root is not None:
+                try:
+                    _w, _rx, _ry, mask = root.get_pointer()
+                    pointer_dragging = bool(mask & Gdk.ModifierType.BUTTON1_MASK)
+                except Exception:
+                    pointer_dragging = False
             monitor = LayoutEngine.pick_monitor(Gdk, cfg)
             rect = (
                 monitor.get_workarea()
                 if hasattr(monitor, "get_workarea")
                 else monitor.get_geometry()
             )
+            wa_tuple = (rect.x, rect.y, rect.width, rect.height)
+            active_ws = screen.get_active_workspace()
+            other_windows: list[tuple[int, tuple[int, int, int, int]]] = []
+            for win in screen.get_windows() or []:
+                if win.is_skip_tasklist() or win.is_minimized():
+                    continue
+                if active_ws is not None and not win.is_on_workspace(active_ws):
+                    continue
+                ox, oy, ow, oh = win.get_geometry()
+                other_windows.append((int(win.get_xid()), (ox, oy, ow, oh)))
             gx, gy, gw, gh = active.get_geometry()
             watcher.observe(
-                int(active.get_xid()), (gx, gy, gw, gh), (rect.x, rect.y, rect.width, rect.height)
+                int(active.get_xid()),
+                (gx, gy, gw, gh),
+                wa_tuple,
+                pointer_dragging=pointer_dragging,
+                other_windows=other_windows,
             )
         return True
 
-    GLib.timeout_add(350, _poll)
+    import os
+    from pathlib import Path
+    from kali_ux.core.paths import DATA_HOME
+
+    pid_file = DATA_HOME / "snap_watcher.pid"
+    try:
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        os.chmod(pid_file, 0o600)
+    except OSError:
+        pid_file = None
+
+    GLib.timeout_add(200, _poll)
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
     print("Snap Assist edge-tile watcher running (Ctrl+C to stop)...")
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        if isinstance(pid_file, Path):
+            try:
+                if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(
+                    os.getpid()
+                ):
+                    pid_file.unlink()
+            except OSError:
+                pass
     return 0

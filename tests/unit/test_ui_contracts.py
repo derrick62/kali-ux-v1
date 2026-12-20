@@ -13,6 +13,8 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         "snap_target_window",
         "_render_snap_suggestions",
         "bind_snap_shortcuts",
+        "toggle_snap_watcher",
+        "toggle_snap_autostart",
         "bind_quick_panel_shortcut",
         "open_quick_panel",
         "refresh_quick_status",

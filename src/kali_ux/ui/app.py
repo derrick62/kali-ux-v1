@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -21,6 +22,11 @@ from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.diagnostics.report import build_report
 from kali_ux.features.focus_tools.service import FocusLifecycleHandler, FocusMode
 from kali_ux.features.quick_panel.service import QuickPanelService
+from kali_ux.features.snap_assist.autostart import (
+    SnapWatcherProcess,
+    is_snap_autostart_enabled,
+    set_snap_autostart_enabled,
+)
 from kali_ux.features.snap_assist.overlay import SnapAssistOverlay
 from kali_ux.features.snap_assist.service import SnapService
 from kali_ux.features.window_peek.service import WindowPeek
@@ -94,6 +100,11 @@ class KaliUXWindow:
         self.swipeswitch_button = None
         self.swipeswitch_config = load_swipeswitch_config()
         self.snap = SnapService()
+        self.snap_watcher_process = SnapWatcherProcess(
+            fallback_argv=[sys.executable, "-m", "kali_ux", "snap", "--watch"],
+            env=child_env,
+        )
+        self.snap_watcher_button = None
         self.quick_panel = QuickPanelService()
         if application is not None:
             self.window = Gtk.ApplicationWindow(
@@ -179,6 +190,7 @@ class KaliUXWindow:
         build_about_page(self)
         self._apply_feature_preferences()
         self._set_swipeswitch_button(self.swipeswitch_process.running)
+        self._set_snap_watcher_button(self.snap_watcher_process.running)
         footer = Gtk.Label(
             label="X11 / XFCE · Window manager remains xfwm4"
         )
@@ -294,6 +306,9 @@ class KaliUXWindow:
             self.notify(str(exc))
             return
         self.config = self.model.config
+        if not enabled and key == "snap_assist" and self.snap_watcher_process.running:
+            self.snap_watcher_process.stop()
+            self._set_snap_watcher_button(False)
         if not enabled and key == "focus_tools" and self.focus.active:
             self._cancel_focus_timer()
             if not self.focus.disable():
@@ -453,15 +468,53 @@ class KaliUXWindow:
         )
 
     def bind_snap_shortcuts(self):
-        self._bind_xfce_shortcuts(
-            {
-                "<Super>Left": "snap left",
-                "<Super>Right": "snap right",
-                "<Super>Up": "snap top",
-                "<Super>Down": "snap bottom",
-                "<Super>z": "snap",
-            },
-            "Snap Assist",
+        from kali_ux.platform.commands import run_command
+
+        applied = 0
+        xfwm_bindings = {
+            "<Super>Left": "tile_left_key",
+            "<Super>Right": "tile_right_key",
+            "<Super>Up": "tile_up_key",
+            "<Super>Down": "tile_down_key",
+        }
+        for combo, action in xfwm_bindings.items():
+            res = run_command(
+                [
+                    "xfconf-query",
+                    "-c",
+                    "xfce4-keyboard-shortcuts",
+                    "-p",
+                    f"/xfwm4/custom/{combo}",
+                    "-n",
+                    "-t",
+                    "string",
+                    "-s",
+                    action,
+                ]
+            )
+            if res.available and res.returncode == 0:
+                applied += 1
+        exe = shutil.which("kali-ux") or f"{sys.executable} -m kali_ux"
+        res = run_command(
+            [
+                "xfconf-query",
+                "-c",
+                "xfce4-keyboard-shortcuts",
+                "-p",
+                "/commands/custom/<Super>z",
+                "-n",
+                "-t",
+                "string",
+                "-s",
+                f"{exe} snap",
+            ]
+        )
+        if res.available and res.returncode == 0:
+            applied += 1
+        self.notify(
+            f"Bound {applied} shortcut(s) for Snap Assist (native xfwm4 tiling + Super+Z)."
+            if applied
+            else "Could not bind shortcuts; check xfconf-query."
         )
 
     def bind_quick_panel_shortcut(self):
@@ -620,6 +673,8 @@ class KaliUXWindow:
     def _on_destroy(self, *_args):
         self._cancel_focus_timer()
         self._stop_swipeswitch_on_exit()
+        if self.snap_watcher_process.owns_process and not is_snap_autostart_enabled():
+            self.snap_watcher_process.stop()
         qp = getattr(self, "_quick_panel_popup", None)
         if qp is not None:
             try:
@@ -970,6 +1025,47 @@ class KaliUXWindow:
             self.notify("SwipeSwitch will start automatically when you log in.")
         else:
             self.notify("SwipeSwitch startup launch disabled.")
+
+    def toggle_snap_watcher(self):
+        if self.snap_watcher_process.running:
+            self.snap_watcher_process.stop()
+            self._set_snap_watcher_button(False)
+            self.notify("Snap Assist edge watcher stopped.")
+        else:
+            ok, msg = self.snap_watcher_process.start()
+            self._set_snap_watcher_button(self.snap_watcher_process.running)
+            self.notify(msg if ok else msg)
+
+    def toggle_snap_autostart(self, widget=None):
+        desired = (
+            bool(widget.get_active())
+            if widget is not None
+            else not is_snap_autostart_enabled()
+        )
+        try:
+            enabled = set_snap_autostart_enabled(desired)
+        except OSError as exc:
+            if widget is not None:
+                widget.set_active(is_snap_autostart_enabled())
+            self.notify(f"Could not update Snap Assist startup setting: {exc}")
+            return
+        self.notify(
+            "Snap Assist edge watcher will start automatically when you log in."
+            if enabled
+            else "Snap Assist startup launch disabled."
+        )
+
+    def _set_snap_watcher_button(self, running):
+        if getattr(self, "snap_watcher_button", None) is not None:
+            self.snap_watcher_button.set_label(
+                "Stop Edge Watcher" if running else "Start Edge Watcher"
+            )
+        if getattr(self, "snap_watcher_status_label", None) is not None:
+            self.snap_watcher_status_label.set_text(
+                "Edge watcher: Running (listening for tiled windows)"
+                if running
+                else "Edge watcher: Stopped"
+            )
 
     def _stop_swipeswitch_on_exit(self):
         if self._swipeswitch_poll_id is not None:
