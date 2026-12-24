@@ -90,3 +90,31 @@ def test_cli_snap_subcommand_parses_and_dispatches(monkeypatch):
     assert args_none.preset is None
     assert cli_main(["snap"]) == 0
     assert called[-1] == (None, True)
+
+
+def test_order_snap_candidates_prioritizes_mru_and_non_minimized():
+    from kali_ux.features.snap_assist.overlay import order_snap_candidates
+
+    class FakeWin:
+        def __init__(self, xid, minimized=False):
+            self._xid = xid
+            self._min = minimized
+
+        def get_xid(self):
+            return self._xid
+
+        def is_minimized(self):
+            return self._min
+
+    w1, w2, w3, w4 = FakeWin(1), FakeWin(2, minimized=True), FakeWin(3), FakeWin(4)
+    ordered = order_snap_candidates([w1, w2, w3, w4], mru_xids=[3, 2, 1])
+    assert [w.get_xid() for w in ordered] == [3, 1, 4, 2]
+
+
+def test_next_quarter_preset_chains_remaining_quarter():
+    from kali_ux.features.snap_assist.overlay import next_quarter_preset
+
+    assert next_quarter_preset("left", "top-right") == "bottom-right"
+    assert next_quarter_preset("left", "bottom-right") == "top-right"
+    assert next_quarter_preset("right", "top-left") == "bottom-left"
+    assert next_quarter_preset("left", "right") is None

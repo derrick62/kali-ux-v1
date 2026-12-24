@@ -9,7 +9,6 @@ from kali_ux.control_center.model import ControlCenterModel
 from kali_ux.core.events import EventBus
 from kali_ux.core.lifecycle import LifecycleResult
 from kali_ux.core.paths import CONFIG_HOME
-from kali_ux.features.focus_tools.service import FocusMode
 from kali_ux.services.shortcuts import ShortcutRegistry
 
 
@@ -38,13 +37,6 @@ class ControlCenterController:
 
     def is_first_run(self) -> bool:
         return not self.config_path.exists()
-
-    def recover_unclean_focus(self, focus: FocusMode) -> bool:
-        if not focus.has_pending_recovery():
-            return True
-        recovered = focus.recover_if_needed()
-        self.bus.publish("focus.recovered", ok=recovered)
-        return recovered
 
     def start_feature(self, key: str) -> LifecycleResult:
         result = self.model.start_feature(key)

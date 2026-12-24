@@ -5,7 +5,6 @@ from pathlib import Path
 
 from kali_ux import __version__
 from kali_ux.diagnostics.report import build_report
-from kali_ux.features.quick_panel.autostart import is_panel_tray_autostart_enabled
 from kali_ux.features.window_switcher.autostart import is_autostart_enabled
 
 
@@ -182,89 +181,6 @@ def gestures(app):
     app._mark_swipeswitch_dirty(False)
 
 
-def quick_panel_focus(app):
-    page = app._page(
-        "Quick Panel & Focus",
-        "quick-panel",
-        icon_name="preferences-system-symbolic",
-        subtitle="Action-Center quick toggles on your Kali panel and timed Do-Not-Disturb focus sessions.",
-    )
-
-    # 1. Quick Panel group
-    qp_group = app._group(page, "Quick Panel")
-    qp_feature = app.model.get_feature("quick_panel")
-    qp_sw = app.Gtk.Switch()
-    qp_sw.set_active(bool(qp_feature["enabled"]))
-    qp_sw.set_sensitive(bool(qp_feature["available"] or qp_feature["enabled"]))
-    qp_sw.connect("notify::active", app._on_feature_switch, "quick_panel")
-    app._row(qp_group, "Enable Quick Panel", "Audio, Wi-Fi, Bluetooth, brightness, and power controls", qp_sw)
-
-    app.panel_tray_status_label = app._status_pill("Stopped", False)
-    tray_box = app.Gtk.Box(spacing=8)
-    tray_box.pack_start(app.panel_tray_status_label, False, False, 0)
-    app.panel_tray_button = app._button(tray_box, "Show Panel Icon", app.toggle_panel_tray)
-    app._bind_feature_control("quick_panel", app.panel_tray_button)
-    app._row(qp_group, "Kali panel tray button", "1-click access directly from your main Kali panel", tray_box)
-
-    tray_auto_sw = app.Gtk.Switch()
-    tray_auto_sw.set_active(is_panel_tray_autostart_enabled())
-    tray_auto_sw.connect(
-        "notify::active", lambda w, _p: app.toggle_panel_tray_autostart(w)
-    )
-    app._bind_feature_control("quick_panel", tray_auto_sw)
-    app.panel_tray_autostart_check = tray_auto_sw
-    app._row(
-        qp_group,
-        "Show icon on login",
-        "Keep the Quick Panel button in your Kali panel automatically at login",
-        tray_auto_sw,
-    )
-
-    qp_btns = app.Gtk.Box(spacing=6)
-    app._bind_feature_control("quick_panel", app._button(qp_btns, "Open popup", app.open_quick_panel))
-    app._bind_feature_control("quick_panel", app._button(qp_btns, "Bind Super+A", app.bind_quick_panel_shortcut))
-    app._button(qp_btns, "Refresh", app.refresh_quick_status)
-    app.quick_status_label = app.Gtk.Label(label="")
-    app.quick_status_label.set_halign(app.Gtk.Align.START)
-    app.quick_status_label.get_style_context().add_class("muted")
-    app._row(qp_group, "Quick actions & live status", None, qp_btns)
-    status_row = app.Gtk.ListBoxRow()
-    app.quick_status_label.set_margin_start(14)
-    app.quick_status_label.set_margin_end(14)
-    app.quick_status_label.set_margin_top(6)
-    app.quick_status_label.set_margin_bottom(10)
-    status_row.add(app.quick_status_label)
-    qp_group.add(status_row)
-    app.refresh_quick_status()
-
-    # 2. Focus Mode group
-    focus_group = app._group(page, "Focus Mode (Do Not Disturb)")
-    ft_feature = app.model.get_feature("focus_tools")
-    ft_sw = app.Gtk.Switch()
-    ft_sw.set_active(bool(ft_feature["enabled"]))
-    ft_sw.set_sensitive(bool(ft_feature["available"] or ft_feature["enabled"]))
-    ft_sw.connect("notify::active", app._on_feature_switch, "focus_tools")
-    app._row(focus_group, "Enable Focus Mode", "Temporarily silence XFCE desktop notifications", ft_sw)
-
-    app.focus_status_label = app._status_pill("Notifications active", False)
-    focus_ctl = app.Gtk.Box(spacing=8)
-    focus_ctl.pack_start(app.focus_status_label, False, False, 0)
-    app._row(focus_group, "Session status", "Continues running even if you close this window", focus_ctl)
-
-    app.focus_duration = app.Gtk.SpinButton.new_with_range(5, 180, 5)
-    app.focus_duration.set_value(25)
-    app._bind_feature_control("focus_tools", app.focus_duration)
-    app._row(focus_group, "Session duration (minutes)", "Automatically restores notifications when timer ends", app.focus_duration)
-
-    focus_btns = app.Gtk.Box(spacing=8)
-    start_focus_btn = app._button(focus_btns, "Start Focus session", app.start_focus_session)
-    start_focus_btn.get_style_context().add_class("suggested-action")
-    app._bind_feature_control("focus_tools", start_focus_btn)
-    app._bind_feature_control("focus_tools", app._button(focus_btns, "Restore notifications", app.disable_focus))
-    app._row(focus_group, "Session controls", None, focus_btns)
-    app._update_focus_status_label()
-
-
 def diagnostics_page(app):
     page = app._page(
         "Diagnostics",
@@ -330,7 +246,7 @@ def about(app):
         if local_icon.is_file()
         else app.Gtk.Image.new_from_icon_name("kali-ux", app.Gtk.IconSize.DIALOG)
     )
-    app._row(group, f"Kali UX {__version__}", "SwipeSwitch · Snap Assist · Quick Panel · Focus Mode", icon)
+    app._row(group, f"Kali UX {__version__}", "SwipeSwitch · Snap Assist · Task View", icon)
     gh_btn = app.Gtk.LinkButton.new_with_label(
         "https://github.com/derrick62/kali-ux-v1", "GitHub"
     )

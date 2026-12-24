@@ -15,14 +15,6 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         "bind_snap_shortcuts",
         "toggle_snap_watcher",
         "toggle_snap_autostart",
-        "bind_quick_panel_shortcut",
-        "toggle_panel_tray",
-        "toggle_panel_tray_autostart",
-        "open_quick_panel",
-        "refresh_quick_status",
-        "start_focus_session",
-        "disable_focus",
-        "_update_focus_status_label",
         "show_gesture_conflicts",
         "show_diagnostics",
         "refresh_diagnostics",
@@ -44,7 +36,6 @@ def test_control_center_implements_every_callback_used_by_page_builders():
         callable(getattr(module, name, None))
         for module, name in (
             (settings, "gestures"),
-            (settings, "quick_panel_focus"),
             (settings, "diagnostics_page"),
             (settings, "about"),
             (windows, "windows"),

@@ -106,6 +106,23 @@ window#snap-preview-outline {
 window#snap-assist-overlay {
   background-color: transparent;
 }
+button.task-close {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 13px;
+  color: #f5f7fb;
+  background-color: rgba(15, 22, 34, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: background-color 120ms ease-in-out, border-color 120ms ease-in-out;
+}
+button.task-close:hover {
+  background-color: #d94343;
+  border-color: #ff7a7a;
+  color: #ffffff;
+}
 button.snap-assist-card {
   min-width: 0;
   min-height: 0;
@@ -211,6 +228,23 @@ window#snap-preview-outline {
 }
 window#snap-assist-overlay {
   background-color: transparent;
+}
+button.task-close {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 13px;
+  color: #172235;
+  background-color: rgba(255, 255, 255, 0.90);
+  border: 1px solid rgba(35, 65, 105, 0.24);
+  transition: background-color 120ms ease-in-out, border-color 120ms ease-in-out;
+}
+button.task-close:hover {
+  background-color: #d94343;
+  border-color: #c73232;
+  color: #ffffff;
 }
 button.snap-assist-card {
   min-width: 0;

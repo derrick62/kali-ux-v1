@@ -2,9 +2,9 @@
 
 ## Supported environment
 
-- **OS / Desktop:** Kali Linux with XFCE on **X11** (Wayland is not supported).
+- **OS / Desktop:** Kali Linux, Debian, Ubuntu, Xubuntu, Linux Mint, and other Debian-based X11 desktops (XFCE / `xfwm4` primary target; Wayland is not supported).
 - **Python:** 3.10 or newer.
-- **Native bindings:** GTK3, PyGObject, GdkX11, and libwnck from Kali/Debian packages.
+- **Native bindings:** GTK3, PyGObject, GdkX11, and libwnck from Debian/Ubuntu packages.
 
 ---
 
@@ -34,14 +34,14 @@ This installs:
 
 ## Option B — Install from source (user virtual environment)
 
-Create a user-owned venv with `--system-site-packages` so it can see Kali's system GI bindings (`gi`). Do **not** use `sudo pip`.
+Create a user-owned venv with `--system-site-packages` so it can see system GI bindings (`gi`). Do **not** use `sudo pip`.
 
 ```bash
 sudo apt update
 sudo apt install \
   python3 python3-venv python3-pip python3-gi \
   gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-wnck-3.0 \
-  libinput-tools wmctrl x11-utils xfconf xfce4-notifyd \
+  libinput-tools wmctrl x11-utils xfconf \
   libglib2.0-bin coreutils
 
 python3 -m venv --system-site-packages .venv
@@ -80,22 +80,19 @@ All background helpers and autostart entries are opt-in and can be toggled in `k
 kali-ux swipeswitch --autostart on   # Start SwipeSwitch on login
 kali-ux snap --watch                 # Edge-tile Snap Assist + top-center Snap Bar
 kali-ux snap                         # Visual Snap Layouts picker (Super+Z)
-kali-ux panel                        # Floating Quick Panel (Super+A)
-kali-ux panel --tray                 # Kali panel tray icon for 1-click Quick Panel
-kali-ux focus 25                     # 25-minute timed Do-Not-Disturb session
 ```
 
-You can bind `Super+Arrow` / `Super+Z` (Snap Assist) and `Super+A` (Quick Panel) directly from `kali-ux gui`.
+You can bind `Super+Arrow` / `Super+Z` (Snap Assist) directly from `kali-ux gui`.
 
 ---
 
 ## Uninstall
 
 ### 1. Stop any running user background helpers
-If you started SwipeSwitch, the Snap Assist watcher, or the Quick Panel tray icon:
+If you started SwipeSwitch or the Snap Assist watcher:
 
 ```bash
-pkill -f 'kali-ux.*(swipeswitch|snap --watch|panel --tray)' || true
+pkill -f 'kali-ux.*(swipeswitch|snap --watch)' || true
 ```
 
 ### 2. Remove the Debian package (or source venv)
@@ -118,8 +115,7 @@ Kali UX never deletes your personal configuration during `apt remove`/`purge`. F
 
 ```bash
 rm -f ~/.config/autostart/kali-ux-swipeswitch.desktop \
-      ~/.config/autostart/kali-ux-snap-assist.desktop \
-      ~/.config/autostart/kali-ux-panel-tray.desktop
+      ~/.config/autostart/kali-ux-snap-assist.desktop
 rm -rf ~/.config/kali-ux ~/.config/swipeswitch ~/.local/share/kali-ux ~/.cache/kali-ux
 ```
 
@@ -128,7 +124,5 @@ rm -rf ~/.config/kali-ux ~/.config/swipeswitch ~/.local/share/kali-ux ~/.cache/k
 for key in '<Super>Left' '<Super>Right' '<Super>Up' '<Super>Down'; do
   xfconf-query -c xfce4-keyboard-shortcuts -p "/xfwm4/custom/$key" -r 2>/dev/null || true
 done
-for key in '<Super>z' '<Super>a'; do
-  xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/$key" -r 2>/dev/null || true
-done
+xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Super>z" -r 2>/dev/null || true
 ```

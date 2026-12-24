@@ -19,8 +19,6 @@ DEFAULTS: dict[str, Any] = {
             "window_overview",
             "snap_assist",
             "window_peek",
-            "quick_panel",
-            "focus_tools",
         )
     },
 }

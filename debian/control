@@ -34,7 +34,6 @@ Recommends:
  xfconf,
 Description: Focused desktop-experience suite for Debian/Kali X11 desktops
  Kali UX combines touchpad window switching (SwipeSwitch), Task View and
- Window Peek, Windows 11-style Snap Assist (top-center Snap Bar, edge-drop
- suggestions, and Super+Z Snap Layouts), a Quick Panel (with system tray
- icon), and timed Focus Mode inside a GTK3 Control Center while leaving
- xfwm4 authoritative for window management.
+ Window Peek, and Windows 11-style Snap Assist (top-center Snap Bar,
+ edge-drop suggestions, and Super+Z Snap Layouts) inside a modernized
+ GTK3 Control Center while leaving xfwm4 authoritative for window management.

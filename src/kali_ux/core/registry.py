@@ -45,21 +45,6 @@ FEATURES = (
         "prototype",
         ("X11", "GTK3", "libwnck", "GdkX11"),
     ),
-    Feature(
-        "quick_panel",
-        "Quick Panel",
-        "Floating Action-Center-style audio, network, brightness, and power controls",
-        "prototype",
-        ("X11", "GTK3"),
-    ),
-    Feature(
-        "focus_tools",
-        "Focus Tools",
-        "Reversible Do-Not-Disturb and timed focus sessions",
-        "prototype",
-        ("xfconf-query",),
-        lifecycle_mode="session",
-    ),
 )
 
 

@@ -19,37 +19,6 @@ def build_parser():
     sub.add_parser("status", help="Show platform and feature capability report")
     sub.add_parser("init", help="Create a private default configuration")
     sub.add_parser("features", help="List bundled features")
-    panel_p = sub.add_parser("panel", help="Open the floating Quick Panel or run its panel tray icon")
-    panel_p.add_argument(
-        "--tray",
-        action="store_true",
-        help="Run the XFCE panel/system-tray icon for 1-click Quick Panel access",
-    )
-    focus = sub.add_parser("focus", help="Enable, disable, or recover Focus Mode (DND)")
-    focus.add_argument(
-        "minutes",
-        nargs="?",
-        type=int,
-        default=None,
-        help="Optional timed focus session duration in minutes",
-    )
-    focus.add_argument("--off", action="store_true", help="Restore notifications")
-    focus.add_argument(
-        "--recover",
-        action="store_true",
-        help="Recover Focus Mode state after an unclean exit",
-    )
-    focus.add_argument(
-        "--timer",
-        type=int,
-        default=None,
-        help="Internal background timer: wait N minutes then restore notifications if still active",
-    )
-    focus.add_argument(
-        "--session",
-        default=None,
-        help="Internal session token paired with --timer",
-    )
     snap = sub.add_parser("snap", help="Snap the active window or open Snap Layout Picker")
     snap.add_argument(
         "preset",
@@ -126,64 +95,6 @@ def main(argv: list[str] | None = None) -> int:
         if a.config:
             forwarded.extend(("--config", a.config))
         return run_switcher(forwarded)
-    if a.command == "panel":
-        if a.tray:
-            from kali_ux.features.quick_panel.tray import run_quick_panel_tray
-
-            return run_quick_panel_tray()
-        from kali_ux.features.quick_panel.popup import run_quick_panel_popup
-
-        return run_quick_panel_popup()
-    if a.command == "focus":
-        import time
-
-        from kali_ux.features.focus_tools.service import FocusMode
-
-        fm = FocusMode()
-        if a.timer is not None:
-            if a.timer <= 0:
-                return 2
-            time.sleep(a.timer * 60)
-            restored = (
-                fm.disable_if_session(a.session)
-                if a.session
-                else (fm.sync_from_recovery() and fm.disable())
-            )
-            if restored:
-                from kali_ux.services.notifications import NotificationService
-
-                NotificationService().send(
-                    "Focus session complete",
-                    "Desktop notifications have been restored.",
-                )
-            return 0
-        if a.recover:
-            ok = fm.recover_if_needed()
-            print("Focus Mode recovered." if ok else "Could not recover Focus Mode.")
-            return 0 if ok else 1
-        if a.off:
-            ok = fm.disable()
-            print("Focus Mode disabled." if ok else "No active Focus Mode state to restore.")
-            return 0 if ok else 1
-        if a.minutes is not None and a.minutes <= 0:
-            print("Focus duration must be a positive number of minutes.")
-            return 2
-        ok = fm.enable(duration_minutes=a.minutes)
-        if not ok:
-            print("Could not enable Focus Mode (xfconf-query).")
-            return 1
-        if a.minutes is not None:
-            print(f"Focus Mode enabled for {a.minutes} minute(s) (Ctrl+C to end early)...")
-            try:
-                time.sleep(a.minutes * 60)
-            except KeyboardInterrupt:
-                pass
-            finally:
-                fm.disable()
-            print("Focus session complete. Notifications restored.")
-            return 0
-        print("Focus Mode enabled.")
-        return 0
     if a.command == "snap":
         from kali_ux.features.snap_assist.overlay import run_snap_command, run_snap_watcher
 

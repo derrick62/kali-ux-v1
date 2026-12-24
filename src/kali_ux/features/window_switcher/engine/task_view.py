@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 
+from .activator import close_window
 from .helpers import LayoutEngine, WindowPropertyHelpers
 from .theme import ThemeManager
 from .thumbs import capture_thumbnail
@@ -145,6 +147,7 @@ class TaskView:
         self._preview_slots: list = []
         self._preview_gen = 0
         self._preview_source = None
+        self._ignore_focus_out_until = 0.0
         self.window.hide()
 
     def update_config(self, config) -> None:
@@ -225,9 +228,9 @@ class TaskView:
         self._cards = []
         self._preview_slots = []
         for window in filtered:
-            card = self._make_card(window, card_w, pv_w, pv_h)
+            wrapper, card = self._make_card(window, card_w, pv_w, pv_h)
             self._cards.append(card)
-            self.grid.add(card)
+            self.grid.add(wrapper)
         self.grid.show_all()
         self._select_card(0)
         self._schedule_previews(pv_w, pv_h)
@@ -275,7 +278,32 @@ class TaskView:
 
         button.add(content)
         button.connect("clicked", self._on_select, int(window.get_xid()))
-        return button
+
+        overlay = Gtk.Overlay()
+        overlay.add(button)
+
+        close_btn = Gtk.Button(label="×")
+        close_btn.get_style_context().add_class("task-close")
+        close_btn.set_tooltip_text("Close window")
+        close_btn.set_halign(Gtk.Align.END)
+        close_btn.set_valign(Gtk.Align.START)
+        close_btn.set_margin_top(6)
+        close_btn.set_margin_end(6)
+        close_btn.connect("clicked", self._on_close_window, window)
+        overlay.add_overlay(close_btn)
+        return overlay, button
+
+    def _on_close_window(self, _button, window) -> None:
+        self._ignore_focus_out_until = time.monotonic() + 0.45
+        close_window(window, _Gdk)
+        target_xid = int(window.get_xid())
+        self._all_windows = [w for w in self._all_windows if int(w.get_xid()) != target_xid]
+        if not self._all_windows:
+            self.hide()
+            return
+        self._rebuild_workspace_bar()
+        self._apply_filters()
+        self.window.present()
 
     def _schedule_previews(self, pv_w: int, pv_h: int) -> None:
         if not self._preview_slots or _GLib is None:
@@ -346,5 +374,7 @@ class TaskView:
         return True
 
     def _on_focus_out(self, *_args) -> bool:
+        if time.monotonic() < self._ignore_focus_out_until:
+            return False
         self.hide()
         return False

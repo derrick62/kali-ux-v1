@@ -1,11 +1,11 @@
 kali-ux (0.3.0~b1-1) unstable; urgency=medium
 
-  * Refocused suite on SwipeSwitch, Snap Assist, Quick Panel, and Focus Mode.
-  * Modernized Control Center and Quick Panel UI with inset groups, icon
-    navigation rail, status pills, and developer/maintainer About details.
+  * Refocused suite on SwipeSwitch, Task View, Window Peek, and Snap Assist.
+  * Modernized Control Center UI with inset groups, icon navigation rail,
+    status pills, and developer/maintainer About details.
   * Added Windows 11-style top-center drop-on-pane Snap Bar, CSD
-    _GTK_FRAME_EXTENTS alignment, Quick Panel tray icon (--tray), and
-    session-ID-safe Focus Mode timers.
+    _GTK_FRAME_EXTENTS alignment, MRU + lazy thumbnails + quarter chaining
+    in SnapAssistOverlay, and sharp X11 thumbnail caching.
   * Improved Debian/Ubuntu cross-distro portability (python3-tomli fallback
     for Python 3.10 and optional xfconf Recommends).
 

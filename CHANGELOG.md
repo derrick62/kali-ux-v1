@@ -56,17 +56,15 @@ All notable project changes are recorded here. This file begins with the foundat
 - Gated feature controls using saved preferences and runtime availability; toggles do not start services or change system settings.
 - Added model/configuration regression tests and updated the development roadmap to put Control Center before SwipeSwitch integration.
 
-## 0.3.0-alpha.6 — Focused suite, modernized Control Center, and Debian package
+## 0.3.0-beta.1 — Focused suite, modernized Control Center, and portable Debian package
 
+- **Focused scope:** Removed Clipboard History, Application Launcher, Layout Memory, Quick Panel, and Focus Tools to keep the suite tightly focused on **SwipeSwitch + Task View + Window Peek + Snap Assist + Modernized Control Center**.
 - **Core architecture:** Added GTK-free `WindowService` (`services/windows.py`), 5-state `FeatureLifecycleManager` (`core/lifecycle.py`), `EventBus` (`core/events.py`), `ShortcutRegistry` (`services/shortcuts.py`), `NotificationService` (`services/notifications.py`), `DesignTokens` (`design/tokens.py`), and `ControlCenterController` (`control_center/controller.py`), documented in ADRs `0010`–`0012`.
 - **SwipeSwitch (`v0.3.7` UI, X11 fixes & login autostart):** Ported `ThemeManager`, `AnimationMixer`, `LayoutEngine`, cached `Card` strip, and `BACKDROP_DOWNSCALE = 4` blurred desktop backdrop; fixed X11 timestamps via `GdkX11.x11_get_server_time`; added `workspace_wrap`, live config save/`SIGHUP` reload, PID tracking, and opt-in XDG login autostart (`kali-ux swipeswitch --autostart on|off|status`).
-- **Windows 11-style Snap Assist:** Added 6 screen-adaptive multi-pane Snap Layout templates (`layouts.py`), visual layout diagrams (`diagrams.py`), `SnapLayoutPicker` (`Super+Z`), top-center `TopDragBarTracker` (`drag_bar.py`) with window-move guard and drop-on-pane snapping, `SnapEdgeWatcher` (`kali-ux snap --watch`) with `Button1` drop detection, `_NET_FRAME_EXTENTS` + `_GTK_FRAME_EXTENTS` alignment, native `xfwm4` `Super+Arrow` shortcut binding, and opt-in login autostart.
-- **Task View, Quick Panel & Focus Tools:**
-  - Upgraded `TaskView` with live search filtering, workspace filter pills, arrow-key navigation, and lazy idle-tick thumbnails.
-  - Modernized `kali-ux panel` (`Super+A`) to match the Control Center theme with icon tiles, Focus timer pills (`15m | 25m | 45m | ∞`), live countdown, volume/brightness sliders, and added the Kali panel tray icon (`kali-ux panel --tray` + login autostart).
-  - Upgraded `kali-ux focus` with per-session `session_id` timer tokens, crash recovery, completion notifications, and Control Center state sync.
-- **Modernized Control Center & Packaging:** Refocused to **SwipeSwitch + Snap Assist + Quick Panel & Focus + Diagnostics + About** (`Gtk.Application` `org.kali.KaliUX`) with an icon sidebar, inset preference groups, status pills, developer/maintainer About card, custom `kali-ux.svg` logo, and Debian `.deb` packaging (`debian/`, `./scripts/build-deb.sh`).
-- **Automated verification:** **109 passed, 0 failed** (`pytest` and `compileall`).
+- **Windows 11-style Snap Assist:** Added 6 screen-adaptive multi-pane Snap Layout templates (`layouts.py`), visual layout diagrams (`diagrams.py`), `SnapLayoutPicker` (`Super+Z`), top-center `TopDragBarTracker` (`24px` band, `150ms` dwell, window-move guard, drop-on-pane), `SnapEdgeWatcher` (`kali-ux snap --watch`) with `Button1` drop detection, `seed_missing()` baseline tracking, and `resize_only` guard, `SnapAssistOverlay` (MRU ordering, lazy thumbnails, uniform `16:9` framing, `1–9` quick-pick hotkeys, sub-zone reflow, quarter chaining), `_NET_FRAME_EXTENTS` + `_GTK_FRAME_EXTENTS` alignment, native `xfwm4` `Super+Arrow` shortcut binding, and opt-in login autostart.
+- **Thumbnails & Window Peek:** Upgraded `thumbs.py` with `HYPER` scaling, X11 error trapping (`error_trap_push`/`pop_ignored`), `is_viewable()` + solid-black/transparent frame rejection, and a short-lived in-memory LRU cache.
+- **Modernized Control Center & Packaging:** Refocused to **SwipeSwitch + Snap Assist + Diagnostics + About** (`Gtk.Application` `org.kali.KaliUX`) with an icon navigation rail, inset preference groups, semantic status pills, developer/maintainer About card, custom `kali-ux.svg` logo, and cross-distro Debian `.deb` packaging (`debian/`, `python3-tomli` fallback, optional `xfconf` `Recommends:`, `./scripts/build-deb.sh`).
+- **Automated verification:** **106 passed, 0 failed** (`pytest` and `compileall`).
 
 ### Remaining acceptance
 

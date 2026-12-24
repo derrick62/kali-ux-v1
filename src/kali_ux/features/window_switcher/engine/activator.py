@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from kali_ux.platform.commands import run_command
 from kali_ux.platform.window_manager import X11WindowManager
 
 log = logging.getLogger(__name__)
@@ -64,4 +65,31 @@ def activate_window(window, Gdk, logger=None):
             return True
         except Exception as exc:
             logger.warning("Wnck CURRENT_TIME fallback failed: %s", exc)
+    return False
+
+
+def close_window(window, Gdk=None, *, runner=None, logger=None) -> bool:
+    """Close a Wnck window using X11 server timestamp, falling back to wmctrl -ic."""
+    logger = logger or log
+    timestamp = x11_timestamp(Gdk)
+    if timestamp > 0:
+        try:
+            window.close(timestamp)
+            return True
+        except Exception as exc:
+            logger.warning("Wnck close failed: %s", exc)
+    try:
+        exec_cmd = runner or run_command
+        res = exec_cmd(["wmctrl", "-ic", hex(int(window.get_xid()))])
+        if res.available and res.returncode == 0:
+            return True
+    except Exception as fallback_exc:
+        logger.error("wmctrl close fallback failed: %s", fallback_exc)
+    if timestamp == 0:
+        try:
+            fallback_ts = int(getattr(Gdk, "CURRENT_TIME", 0)) if Gdk is not None else 0
+            window.close(fallback_ts)
+            return True
+        except Exception as exc:
+            logger.warning("Wnck CURRENT_TIME close fallback failed: %s", exc)
     return False

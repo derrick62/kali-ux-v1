@@ -26,6 +26,50 @@ from kali_ux.features.window_switcher.engine.thumbs import capture_thumbnail
 log = logging.getLogger(__name__)
 
 
+_QUARTER_PAIRS = {
+    ("left", "top-right"): "bottom-right",
+    ("left", "bottom-right"): "top-right",
+    ("right", "top-left"): "bottom-left",
+    ("right", "bottom-left"): "top-left",
+    ("top", "bottom-left"): "bottom-right",
+    ("top", "bottom-right"): "bottom-left",
+    ("bottom", "top-left"): "top-right",
+    ("bottom", "top-right"): "top-left",
+}
+
+
+def next_quarter_preset(snapped_preset: str, picked_preset: str) -> str | None:
+    """Return the remaining quarter preset when a half-snap is followed by a quarter pick."""
+    return _QUARTER_PAIRS.get((snapped_preset, picked_preset))
+
+
+def order_snap_candidates(
+    windows: list,
+    mru_xids: list[int] | None = None,
+    *,
+    is_minimized_fn=None,
+    get_xid_fn=None,
+) -> list:
+    """Order candidates with non-minimized MRU windows first."""
+    rank = {xid: idx for idx, xid in enumerate(mru_xids or ())}
+    fallback_rank = len(rank)
+
+    def _key(win):
+        minimized = (
+            bool(is_minimized_fn(win))
+            if is_minimized_fn is not None
+            else bool(getattr(win, "is_minimized", lambda: False)())
+        )
+        xid = (
+            int(get_xid_fn(win))
+            if get_xid_fn is not None
+            else int(win.get_xid())
+        )
+        return (minimized, rank.get(xid, fallback_rank))
+
+    return sorted(windows, key=_key)
+
+
 def compute_snap_overlay_rect(
     snapped_preset: str,
     work_area: tuple[int, int, int, int],
@@ -72,6 +116,7 @@ class SnapAssistOverlay:
         self.on_pick = on_pick
         self.on_close = on_close
         self.thumbnails_enabled = thumbnails_enabled
+        self._GLib = GLib
         self._helpers = WindowPropertyHelpers()
 
         self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
@@ -145,7 +190,10 @@ class SnapAssistOverlay:
         self._target_preset = "right"
         self._snapped_preset = "left"
         self._work_area = (0, 0, 1280, 720)
+        self._windows: list = []
         self._cards: list = []
+        self._thumb_queue: list = []
+        self._thumb_idle_id: int | None = None
         self._selected_index = 0
         self._anim = (
             AnimationMixer(self.window, None, GLib, lambda: True)
@@ -171,10 +219,11 @@ class SnapAssistOverlay:
         self._snapped_preset = snapped_preset
         self._target_preset = chosen_preset
         self._work_area = work_area
+        self._windows = list(windows)
 
-        self.subheading.set_text("Click a window to place it here")
+        self.subheading.set_text("Click a window or press 1–9 to place it here")
         self._rebuild_preset_pills(snapped_preset, chosen_preset)
-        self._rebuild_cards(windows, rw)
+        self._rebuild_cards(self._windows, rw)
 
         self.window.set_default_size(rw, rh)
         self.window.resize(rw, rh)
@@ -210,48 +259,90 @@ class SnapAssistOverlay:
         if rect_info is None:
             return
         self._target_preset, (rx, ry, rw, rh) = rect_info
-        self.subheading.set_text("Click a window to place it here")
+        self.subheading.set_text("Click a window or press 1–9 to place it here")
         self._rebuild_preset_pills(self._snapped_preset, self._target_preset)
+        self._rebuild_cards(self._windows, rw)
+        self.grid.show_all()
         self.window.resize(rw, rh)
         self.window.move(rx, ry)
+        self._select_card(0)
+
+    def _cancel_thumb_queue(self) -> None:
+        if self._thumb_idle_id is not None and self._GLib is not None:
+            try:
+                self._GLib.source_remove(self._thumb_idle_id)
+            except Exception:
+                pass
+            self._thumb_idle_id = None
+        self._thumb_queue.clear()
+
+    def _capture_next_thumb(self) -> bool:
+        if not self._thumb_queue or not self.window.get_visible():
+            self._thumb_idle_id = None
+            return False
+        img, win, pv_w, pv_h = self._thumb_queue.pop(0)
+        try:
+            preview = capture_thumbnail(win, self.Gdk, max_width=pv_w, max_height=pv_h)
+            if preview is not None:
+                img.set_from_pixbuf(preview)
+                img.get_style_context().add_class("task-preview")
+        except Exception:
+            pass
+        if not self._thumb_queue:
+            self._thumb_idle_id = None
+            return False
+        return True
 
     def _rebuild_cards(self, windows: list, region_width: int) -> None:
+        self._cancel_thumb_queue()
         for child in self.grid.get_children():
             self.grid.remove(child)
         self._cards = []
-        ordered = sorted(windows, key=lambda w: bool(self._helpers.is_minimized(w)))
+        ordered = order_snap_candidates(
+            windows,
+            is_minimized_fn=self._helpers.is_minimized,
+            get_xid_fn=lambda w: int(w.get_xid()),
+        )
         cols = max(1, min(3, (region_width - 48) // 170))
         self.grid.set_max_children_per_line(cols)
         pv_w = max(110, min(220, (region_width - 72 - 12 * (cols - 1)) // max(1, cols)))
         pv_h = max(66, round(pv_w * 9 / 16))
         h = self._helpers
 
-        for win in ordered[:12]:
+        for idx, win in enumerate(ordered[:12]):
             btn = self.Gtk.Button()
             btn.get_style_context().add_class("snap-assist-card")
+            minimized = h.is_minimized(win)
+            if minimized:
+                btn.set_opacity(0.65)
             box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
 
-            preview = (
-                capture_thumbnail(win, self.Gdk, max_width=pv_w, max_height=pv_h)
-                if self.thumbnails_enabled
-                else None
+            preview_box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=0)
+            preview_box.set_size_request(pv_w, pv_h)
+            preview_box.get_style_context().add_class("preview-area")
+
+            icon = h.safe(win.get_icon)
+            img = (
+                self.Gtk.Image.new_from_pixbuf(icon)
+                if icon is not None
+                else self.Gtk.Image.new_from_icon_name("application-x-executable", self.Gtk.IconSize.DIALOG)
             )
-            if preview is not None:
-                img = self.Gtk.Image.new_from_pixbuf(preview)
-                img.set_halign(self.Gtk.Align.CENTER)
-                img.get_style_context().add_class("task-preview")
-                box.pack_start(img, True, True, 0)
-            else:
-                icon = h.safe(win.get_icon)
-                if icon is not None:
-                    img = self.Gtk.Image.new_from_pixbuf(icon)
-                    img.set_pixel_size(40)
-                    img.set_halign(self.Gtk.Align.CENTER)
-                    box.pack_start(img, True, True, 0)
+            img.set_pixel_size(40)
+            img.set_halign(self.Gtk.Align.CENTER)
+            img.set_valign(self.Gtk.Align.CENTER)
+            preview_box.pack_start(img, True, True, 0)
+            box.pack_start(preview_box, True, True, 0)
+            if self.thumbnails_enabled and self._GLib is not None:
+                self._thumb_queue.append((img, win, pv_w, pv_h))
+            elif self.thumbnails_enabled:
+                preview = capture_thumbnail(win, self.Gdk, max_width=pv_w, max_height=pv_h)
+                if preview is not None:
+                    img.set_from_pixbuf(preview)
+                    img.get_style_context().add_class("task-preview")
 
             name = h.window_title(win)
             meta = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=6)
-            mini_icon = h.safe(win.get_mini_icon) or h.safe(win.get_icon)
+            mini_icon = h.safe(win.get_mini_icon) or icon
             if mini_icon is not None:
                 small_img = self.Gtk.Image.new_from_pixbuf(
                     mini_icon.scale_simple(20, 20, 2)
@@ -265,16 +356,23 @@ class SnapAssistOverlay:
             lbl.set_tooltip_text(name)
             lbl.get_style_context().add_class("task-title")
             meta.pack_start(lbl, True, True, 0)
-            if h.is_minimized(win):
+            if minimized:
                 badge = self.Gtk.Label(label="Minimized")
                 badge.get_style_context().add_class("subheading")
                 meta.pack_end(badge, False, False, 0)
+            elif idx < 9:
+                num_badge = self.Gtk.Label(label=str(idx + 1))
+                num_badge.get_style_context().add_class("subheading")
+                meta.pack_end(num_badge, False, False, 0)
             box.pack_start(meta, False, False, 0)
 
             btn.add(box)
             btn.connect("clicked", self._on_card_clicked, int(win.get_xid()))
             self._cards.append(btn)
             self.grid.add(btn)
+
+        if self._thumb_queue and self._GLib is not None:
+            self._thumb_idle_id = self._GLib.idle_add(self._capture_next_thumb)
 
     def _select_card(self, index: int) -> None:
         if not self._cards:
@@ -307,6 +405,14 @@ class SnapAssistOverlay:
             if self._cards:
                 self._cards[self._selected_index].clicked()
             return True
+        for idx in range(1, 10):
+            if event.keyval in (
+                getattr(self.Gdk, f"KEY_{idx}", -1),
+                getattr(self.Gdk, f"KEY_KP_{idx}", -1),
+            ):
+                if idx - 1 < len(self._cards):
+                    self._cards[idx - 1].clicked()
+                return True
         return False
 
     def _on_delete(self, *_args) -> bool:
@@ -320,6 +426,7 @@ class SnapAssistOverlay:
         return False
 
     def hide(self) -> None:
+        self._cancel_thumb_queue()
         if self._anim is not None:
             self._anim.cancel_all()
         self.window.hide()
@@ -909,23 +1016,40 @@ def run_snap_watcher() -> int:
         return 1
     snap = SnapService()
 
-    def _on_tile(xid: int, preset: str, work_area: tuple[int, int, int, int]) -> None:
+    def _open_overlay(
+        snapped_preset: str,
+        excluded_xids: set[int],
+        work_area: tuple[int, int, int, int],
+        *,
+        target_preset: str | None = None,
+    ) -> None:
         screen.force_update()
         active_ws = screen.get_active_workspace()
-        candidates = [
+        stacked = list(reversed(screen.get_windows_stacked() or []))
+        mru_xids = [int(w.get_xid()) for w in stacked]
+        raw_candidates = [
             win
             for win in (screen.get_windows() or [])
             if not win.is_skip_tasklist()
             and win.get_window_type() in (Wnck.WindowType.NORMAL, Wnck.WindowType.DIALOG)
-            and int(win.get_xid()) != xid
+            and int(win.get_xid()) not in excluded_xids
             and (active_ws is None or win.is_on_workspace(active_ws))
         ]
+        candidates = order_snap_candidates(raw_candidates, mru_xids)
         if not candidates:
             return
 
-        def _on_pick(picked_xid: int, target_preset: str, wa: tuple[int, int, int, int]) -> None:
+        overlay_holder: dict[str, SnapAssistOverlay | None] = {"overlay": None}
+
+        def _cleanup() -> None:
+            ov = overlay_holder["overlay"]
+            overlay_holder["overlay"] = None
+            if ov is not None:
+                GLib.idle_add(lambda: (ov.window.destroy(), False)[1])
+
+        def _on_pick(picked_xid: int, chosen_target: str, wa: tuple[int, int, int, int]) -> None:
             watcher.suppress_next()
-            snap.snap_window(hex(picked_xid), target_preset, wa[2], wa[3], wa[0], wa[1])
+            snap.snap_window(hex(picked_xid), chosen_target, wa[2], wa[3], wa[0], wa[1])
             screen.force_update()
             live = next(
                 (w for w in (screen.get_windows() or []) if int(w.get_xid()) == picked_xid),
@@ -933,11 +1057,30 @@ def run_snap_watcher() -> int:
             )
             if live is not None:
                 activate_window(live, Gdk)
+            rem_quarter = next_quarter_preset(snapped_preset, chosen_target)
+            if rem_quarter is not None:
+                _open_overlay(
+                    snapped_preset,
+                    excluded_xids | {picked_xid},
+                    wa,
+                    target_preset=rem_quarter,
+                )
 
         overlay = SnapAssistOverlay(
-            Gtk, Gdk, cfg, _on_pick, thumbnails_enabled=bool(cfg.thumbnails), GLib=GLib
+            Gtk,
+            Gdk,
+            cfg,
+            _on_pick,
+            on_close=_cleanup,
+            thumbnails_enabled=bool(cfg.thumbnails),
+            GLib=GLib,
         )
-        overlay.show(preset, candidates, work_area)
+        overlay_holder["overlay"] = overlay
+        if not overlay.show(snapped_preset, candidates, work_area, target_preset=target_preset):
+            _cleanup()
+
+    def _on_tile(xid: int, preset: str, work_area: tuple[int, int, int, int]) -> None:
+        _open_overlay(preset, {xid}, work_area)
 
     watcher = SnapEdgeWatcher(_on_tile)
     drag_tracker = TopDragBarTracker()

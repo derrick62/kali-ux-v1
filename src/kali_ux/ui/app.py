@@ -16,21 +16,11 @@ from pathlib import Path
 
 from kali_ux.control_center.controller import ControlCenterController
 from kali_ux.control_center.model import ControlCenterModel
+from kali_ux.core.config import save_config
 from kali_ux.core.lifecycle import ProcessLifecycleHandler
 from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.diagnostics.report import build_report
-from kali_ux.features.focus_tools.service import (
-    FocusLifecycleHandler,
-    FocusMode,
-    spawn_focus_timer,
-)
-from kali_ux.features.quick_panel.autostart import (
-    QuickPanelTrayProcess,
-    is_panel_tray_autostart_enabled,
-    set_panel_tray_autostart_enabled,
-)
-from kali_ux.features.quick_panel.service import QuickPanelService
 from kali_ux.features.snap_assist.autostart import (
     SnapWatcherProcess,
     is_snap_autostart_enabled,
@@ -58,9 +48,17 @@ from kali_ux.ui.pages.settings import (
     about as build_about_page,
     diagnostics_page as build_diagnostics_page,
     gestures as build_gestures_page,
-    quick_panel_focus as build_quick_panel_focus_page,
 )
 from kali_ux.ui.pages.windows import windows as build_windows_page
+from kali_ux.ui.window_state import (
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    MIN_HEIGHT,
+    MIN_WIDTH,
+    clamp_geometry_to_workareas,
+    parse_window_geometry,
+    update_window_geometry_config,
+)
 
 
 def _gtk():
@@ -75,19 +73,6 @@ class KaliUXWindow:
         self.controller = ControlCenterController(self.model)
         self.config = self.model.config
         self._feature_controls = {}
-        self.focus = FocusMode()
-        self.focus.sync_from_recovery()
-        self.controller.recover_unclean_focus(self.focus)
-        self.model.register_lifecycle_handler(
-            "focus_tools",
-            FocusLifecycleHandler(self.focus, owner_name="control_center"),
-        )
-        self._focus_timer_id = None
-        self._focus_countdown_id = None
-        rem = self.focus.remaining_seconds()
-        self._focus_end_monotonic = (
-            time.monotonic() + rem if self.focus.active and rem is not None else None
-        )
         src_root = str(Path(__file__).resolve().parents[2])
         child_env = os.environ.copy()
         existing_pp = child_env.get("PYTHONPATH", "")
@@ -118,12 +103,6 @@ class KaliUXWindow:
             env=child_env,
         )
         self.snap_watcher_button = None
-        self.quick_panel = QuickPanelService()
-        self.panel_tray_process = QuickPanelTrayProcess(
-            fallback_argv=[sys.executable, "-m", "kali_ux", "panel", "--tray"],
-            env=child_env,
-        )
-        self.panel_tray_button = None
         if application is not None:
             self.window = Gtk.ApplicationWindow(
                 application=application, title="Kali UX · Desktop Control Center"
@@ -140,9 +119,16 @@ class KaliUXWindow:
             self.window.set_icon_name("kali-ux")
         if hasattr(self.window, "set_wmclass"):
             self.window.set_wmclass("kali-ux", "Kali UX Control Center")
-        self.window.set_default_size(960, 680)
-        self.window.set_size_request(720, 480)
+        self.window.set_size_request(MIN_WIDTH, MIN_HEIGHT)
         self.window.set_border_width(0)
+        self._window_maximized = False
+        self._last_normal_geometry = None
+        self._geometry_save_timer_id = None
+        self._restoring_geometry = True
+        self._restore_window_geometry()
+        self.window.connect("configure-event", self._on_window_configure)
+        self.window.connect("window-state-event", self._on_window_state)
+        self.window.connect("delete-event", self._on_delete_event)
         self.window.connect("destroy", self._on_destroy)
         self._install_accelerators()
         self.tokens = self._detect_design_tokens()
@@ -185,12 +171,6 @@ class KaliUXWindow:
         self._nav_rows: dict[str, object] = {}
         self.nav_list.connect("row-selected", self._on_nav_selected)
         sidebar_box.pack_start(self.nav_list, True, True, 0)
-
-        quick_btn = Gtk.Button(label="Open Quick Panel")
-        quick_btn.get_style_context().add_class("suggested-action")
-        quick_btn.connect("clicked", lambda *_: self.open_quick_panel())
-        self._bind_feature_control("quick_panel", quick_btn)
-        sidebar_box.pack_end(quick_btn, False, False, 0)
         shell.pack_start(sidebar_box, False, False, 0)
 
         # Right content area
@@ -223,20 +203,15 @@ class KaliUXWindow:
 
         build_gestures_page(self)
         build_windows_page(self)
-        build_quick_panel_focus_page(self)
         build_diagnostics_page(self)
         build_about_page(self)
         self._apply_feature_preferences()
         self._set_swipeswitch_button(self.swipeswitch_process.running)
         self._set_snap_watcher_button(self.snap_watcher_process.running)
-        self._set_panel_tray_button(self.panel_tray_process.running)
-        if self.focus.active and self._focus_end_monotonic is not None:
-            self._focus_countdown_id = self.GLib.timeout_add_seconds(
-                1, self._tick_focus_countdown
-            )
         if "gestures" in self._nav_rows:
             self.nav_list.select_row(self._nav_rows["gestures"])
         self.window.show_all()
+        self.GLib.idle_add(self._finish_geometry_restore)
 
     def _detect_design_tokens(self):
         reduced = False
@@ -486,16 +461,9 @@ class KaliUXWindow:
             self.notify(str(exc))
             return
         self.config = self.model.config
-        if not enabled and key == "quick_panel" and self.panel_tray_process.running:
-            self.panel_tray_process.stop()
-            self._set_panel_tray_button(False)
         if not enabled and key == "snap_assist" and self.snap_watcher_process.running:
             self.snap_watcher_process.stop()
             self._set_snap_watcher_button(False)
-        if not enabled and key == "focus_tools" and self.focus.active:
-            self._cancel_focus_timer()
-            if not self.focus.disable():
-                self.notify("Focus Mode could not restore the previous notification setting.")
         if not enabled and key == "window_switcher":
             self.stop_swipeswitch()
         elif key in {"window_overview", "window_peek"} and self.swipeswitch_process.running:
@@ -702,9 +670,6 @@ class KaliUXWindow:
             else "Could not bind shortcuts; check xfconf-query."
         )
 
-    def bind_quick_panel_shortcut(self):
-        self._bind_xfce_shortcuts({"<Super>a": "panel"}, "Quick Panel")
-
     def _render_snap_suggestions(self, preset, x, y, w, h, exclude_window_id=None):
         box = getattr(self, "snap_suggestions", None)
         if box is None:
@@ -855,148 +820,119 @@ class KaliUXWindow:
             "Gesture service conflicts", format_conflict_report(inspect_gesture_providers())
         )
 
+    def _monitor_workareas(self):
+        workareas = []
+        display = self.Gdk.Display.get_default()
+        if display is None:
+            return workareas
+        n_monitors = display.get_n_monitors() if hasattr(display, "get_n_monitors") else 0
+        for idx in range(n_monitors):
+            mon = display.get_monitor(idx)
+            if mon is None:
+                continue
+            wa = mon.get_workarea()
+            workareas.append((int(wa.x), int(wa.y), int(wa.width), int(wa.height)))
+        return workareas
+
+    def _restore_window_geometry(self):
+        saved = parse_window_geometry(self.config)
+        if saved is None:
+            self.window.set_default_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+            self.window.set_position(self.Gtk.WindowPosition.CENTER)
+            return
+        clamped = clamp_geometry_to_workareas(saved, self._monitor_workareas())
+        self._window_maximized = bool(clamped["maximized"])
+        self._last_normal_geometry = (
+            clamped["x"],
+            clamped["y"],
+            clamped["width"],
+            clamped["height"],
+        )
+        self.window.set_default_size(clamped["width"], clamped["height"])
+        self.window.resize(clamped["width"], clamped["height"])
+        if clamped["x"] is not None and clamped["y"] is not None:
+            self.window.move(clamped["x"], clamped["y"])
+        else:
+            self.window.set_position(self.Gtk.WindowPosition.CENTER)
+        if clamped["maximized"]:
+            self.window.maximize()
+
+    def _finish_geometry_restore(self):
+        self._restoring_geometry = False
+        return False
+
+    def _on_window_state(self, _widget, event):
+        self._window_maximized = bool(
+            event.new_window_state & self.Gdk.WindowState.MAXIMIZED
+        )
+        if not self._restoring_geometry:
+            self._schedule_geometry_save()
+        return False
+
+    def _on_window_configure(self, _widget, _event):
+        if self._restoring_geometry or self._window_maximized:
+            return False
+        try:
+            x, y = self.window.get_position()
+            w, h = self.window.get_size()
+        except Exception:
+            return False
+        if w >= MIN_WIDTH and h >= MIN_HEIGHT:
+            self._last_normal_geometry = (int(x), int(y), int(w), int(h))
+            self._schedule_geometry_save()
+        return False
+
+    def _schedule_geometry_save(self):
+        if self._geometry_save_timer_id is not None:
+            self.GLib.source_remove(self._geometry_save_timer_id)
+        self._geometry_save_timer_id = self.GLib.timeout_add(
+            400, self._flush_debounced_geometry_save
+        )
+
+    def _flush_debounced_geometry_save(self):
+        self._geometry_save_timer_id = None
+        self._save_window_geometry()
+        return False
+
+    def _save_window_geometry(self):
+        if self._geometry_save_timer_id is not None:
+            self.GLib.source_remove(self._geometry_save_timer_id)
+            self._geometry_save_timer_id = None
+        if not self._window_maximized:
+            try:
+                x, y = self.window.get_position()
+                w, h = self.window.get_size()
+                if w >= MIN_WIDTH and h >= MIN_HEIGHT:
+                    self._last_normal_geometry = (int(x), int(y), int(w), int(h))
+            except Exception:
+                pass
+        if self._last_normal_geometry is None:
+            return
+        x, y, w, h = self._last_normal_geometry
+        update_window_geometry_config(
+            self.config,
+            x=x,
+            y=y,
+            width=w,
+            height=h,
+            maximized=self._window_maximized,
+        )
+        try:
+            save_config(self.config, self.model.config_path)
+        except Exception:
+            pass
+
+    def _on_delete_event(self, *_args):
+        self._restoring_geometry = False
+        self._save_window_geometry()
+        return False
+
     def _on_destroy(self, *_args):
-        self._cancel_focus_timer()
+        self._save_window_geometry()
         self._stop_swipeswitch_on_exit()
         if self.snap_watcher_process.owns_process and not is_snap_autostart_enabled():
             self.snap_watcher_process.stop()
-        qp = getattr(self, "_quick_panel_popup", None)
-        if qp is not None:
-            try:
-                qp.window.destroy()
-            except Exception:
-                pass
-            self._quick_panel_popup = None
         self.Gtk.main_quit()
-
-    def _cancel_focus_timer(self):
-        if self._focus_timer_id is not None:
-            self.GLib.source_remove(self._focus_timer_id)
-            self._focus_timer_id = None
-        if getattr(self, "_focus_countdown_id", None) is not None:
-            self.GLib.source_remove(self._focus_countdown_id)
-            self._focus_countdown_id = None
-        self._focus_end_monotonic = None
-        self._update_focus_status_label()
-
-    def _update_focus_status_label(self):
-        label = getattr(self, "focus_status_label", None)
-        if label is None:
-            return
-        if not self.focus.active:
-            self._update_pill(label, "Notifications active", "stopped")
-            return
-        if self._focus_end_monotonic is not None:
-            remaining = max(0, int(self._focus_end_monotonic - time.monotonic()))
-            mins, secs = divmod(remaining, 60)
-            self._update_pill(label, f"Do Not Disturb ({mins:02d}:{secs:02d})", "running")
-        else:
-            self._update_pill(label, "Do Not Disturb active", "running")
-
-    def _tick_focus_countdown(self):
-        if not self.focus.active or self._focus_end_monotonic is None:
-            self._focus_countdown_id = None
-            self._update_focus_status_label()
-            return self.GLib.SOURCE_REMOVE
-        self._update_focus_status_label()
-        return True
-
-    def start_focus_session(self):
-        self._cancel_focus_timer()
-        if self.focus.active and not self.focus.disable():
-            self.notify(
-                "Could not restore the previous notification setting before restarting focus mode."
-            )
-            return
-        minutes = self.focus_duration.get_value_as_int()
-        if not self.focus.enable(duration_minutes=minutes):
-            self.notify(
-                "Could not enable focus mode; XFCE notification settings may be unavailable."
-            )
-            return
-        spawn_focus_timer(minutes, self.focus.session_id)
-        self._focus_end_monotonic = time.monotonic() + minutes * 60
-        self._focus_timer_id = self.GLib.timeout_add_seconds(
-            minutes * 60, self._finish_focus_session
-        )
-        self._focus_countdown_id = self.GLib.timeout_add_seconds(
-            1, self._tick_focus_countdown
-        )
-        self._update_focus_status_label()
-        self.notify(f"Focus mode enabled for {minutes} minutes.")
-
-    def _finish_focus_session(self):
-        self._focus_timer_id = None
-        if getattr(self, "_focus_countdown_id", None) is not None:
-            self.GLib.source_remove(self._focus_countdown_id)
-            self._focus_countdown_id = None
-        self._focus_end_monotonic = None
-        restored = self.focus.disable()
-        self._update_focus_status_label()
-        if self.window.get_visible():
-            self.notify(
-                "Focus session complete. Notifications restored."
-                if restored
-                else (
-                    "Focus session ended, but XFCE could not restore the previous "
-                    "notification setting."
-                )
-            )
-        return self.GLib.SOURCE_REMOVE
-
-    def disable_focus(self):
-        self._cancel_focus_timer()
-        self.notify(
-            "Previous notification setting restored."
-            if self.focus.disable()
-            else "No saved focus-mode state to restore."
-        )
-
-    def open_quick_panel(self):
-        from kali_ux.features.quick_panel.popup import QuickPanelPopup
-
-        prev = getattr(self, "_quick_panel_popup", None)
-        if prev is not None:
-            try:
-                prev.window.destroy()
-            except Exception:
-                pass
-            self._quick_panel_popup = None
-
-        def _cleanup():
-            p = getattr(self, "_quick_panel_popup", None)
-            if p is not None:
-                self._quick_panel_popup = None
-                try:
-                    p.window.destroy()
-                except Exception:
-                    pass
-
-        popup = QuickPanelPopup(
-            self.Gtk,
-            self.Gdk,
-            self.swipeswitch_config,
-            service=self.quick_panel,
-            focus=self.focus,
-            on_close=_cleanup,
-            on_focus_toggle=lambda on: self.start_focus_session() if on else self.disable_focus(),
-        )
-        self._quick_panel_popup = popup
-        popup.show()
-
-    def refresh_quick_status(self):
-        label = getattr(self, "quick_status_label", None)
-        if label is None:
-            return
-        st = self.quick_panel.status()
-        parts = []
-        if st.volume_percent is not None:
-            parts.append(f"Vol: {st.volume_percent}%{' (muted)' if st.muted else ''}")
-        if st.wifi_enabled is not None:
-            parts.append(f"Wi-Fi: {'On' if st.wifi_enabled else 'Off'}")
-        if st.brightness_percent is not None:
-            parts.append(f"Brightness: {st.brightness_percent}%")
-        label.set_text(" · ".join(parts) if parts else "Inline status unavailable")
 
     def open_config_folder(self):
         try:
@@ -1207,47 +1143,6 @@ class KaliUXWindow:
             self.notify("SwipeSwitch will start automatically when you log in.")
         else:
             self.notify("SwipeSwitch startup launch disabled.")
-
-    def toggle_panel_tray(self):
-        if self.panel_tray_process.running:
-            self.panel_tray_process.stop()
-            self._set_panel_tray_button(False)
-            self.notify("Quick Panel icon removed from the Kali panel tray.")
-        else:
-            _ok, msg = self.panel_tray_process.start()
-            self._set_panel_tray_button(self.panel_tray_process.running)
-            self.notify(msg)
-
-    def toggle_panel_tray_autostart(self, widget=None):
-        desired = (
-            bool(widget.get_active())
-            if widget is not None
-            else not is_panel_tray_autostart_enabled()
-        )
-        try:
-            enabled = set_panel_tray_autostart_enabled(desired)
-        except OSError as exc:
-            if widget is not None:
-                widget.set_active(is_panel_tray_autostart_enabled())
-            self.notify(f"Could not update Quick Panel startup setting: {exc}")
-            return
-        self.notify(
-            "Quick Panel icon will appear on your Kali panel when you log in."
-            if enabled
-            else "Quick Panel login tray icon disabled."
-        )
-
-    def _set_panel_tray_button(self, running):
-        if getattr(self, "panel_tray_button", None) is not None:
-            self.panel_tray_button.set_label(
-                "Hide Panel Icon" if running else "Show Panel Icon"
-            )
-            self._style_toggle_action(self.panel_tray_button, running)
-        self._update_pill(
-            getattr(self, "panel_tray_status_label", None),
-            "Active in Kali panel" if running else "Stopped",
-            "running" if running else "stopped",
-        )
 
     def toggle_snap_watcher(self):
         if self.snap_watcher_process.running:
