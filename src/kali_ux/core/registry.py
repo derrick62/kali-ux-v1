@@ -45,6 +45,14 @@ FEATURES = (
         "prototype",
         ("X11", "GTK3", "libwnck", "GdkX11"),
     ),
+    Feature(
+        "files",
+        "Kali UX Files",
+        "Windows 11-inspired GTK3/GIO file explorer with tabs, search, and Thunar coexistence",
+        "prototype",
+        ("GTK3", "GIO"),
+        lifecycle_mode="on_demand",
+    ),
 )
 
 

@@ -6,5 +6,6 @@ Exec=kali-ux files %U
 Icon=system-file-manager
 Terminal=false
 Categories=System;FileTools;FileManager;Utility;
+MimeType=inode/directory;
 StartupNotify=true
 StartupWMClass=kali-ux-files

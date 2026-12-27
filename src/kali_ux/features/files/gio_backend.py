@@ -7,7 +7,10 @@ stays responsive. File contents are never read merely to list a directory.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import threading
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -40,6 +43,8 @@ ENUMERATE_ATTRIBUTES = ",".join(
         "standard::content-type",
         "standard::is-hidden",
         "standard::is-symlink",
+        "standard::symlink-target",
+        "access::can-write",
         "time::modified",
     )
 )
@@ -121,6 +126,20 @@ def describe_mime_type(mime_type: str, *, is_dir: bool = False) -> str:
     return "File"
 
 
+def resolve_mime_gicon(mime_type: str, *, is_dir: bool = False):
+    """Return a GIO themed icon for a MIME type (e.g. PDF, Python, PNG, Folder)."""
+    Gio, _ = _load_gio()
+    if is_dir:
+        return Gio.ThemedIcon.new_with_default_fallbacks("folder")
+    try:
+        gicon = Gio.content_type_get_icon(mime_type)
+        if gicon is not None:
+            return gicon
+    except Exception:
+        pass
+    return Gio.ThemedIcon.new_with_default_fallbacks("text-x-generic")
+
+
 def enumerate_directory_async(
     uri: str,
     *,
@@ -182,6 +201,15 @@ def enumerate_directory_async(
             file_type = info.get_file_type()
             is_dir = file_type == Gio.FileType.DIRECTORY
             is_symlink = bool(info.get_is_symlink())
+            symlink_target = info.get_symlink_target() or None
+            is_broken_symlink = False
+            if is_symlink and file_type == Gio.FileType.UNKNOWN:
+                is_broken_symlink = True
+            can_write = (
+                bool(info.get_attribute_boolean("access::can-write"))
+                if info.has_attribute("access::can-write")
+                else True
+            )
             size = 0 if is_dir else max(0, int(info.get_size()))
             mime = info.get_content_type() or (
                 "inode/directory" if is_dir else "application/octet-stream"
@@ -199,6 +227,9 @@ def enumerate_directory_async(
                     mime_type=mime,
                     is_hidden=is_hidden,
                     is_symlink=is_symlink,
+                    is_broken_symlink=is_broken_symlink,
+                    is_writable=can_write,
+                    symlink_target=symlink_target,
                 )
             )
 
@@ -765,6 +796,149 @@ class GioFileOperationsBackend:
             )
         return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
 
+    def delete_permanently(
+        self,
+        uris: list[str],
+        *,
+        cancellable=None,
+        on_progress: Callable[[OperationProgress], None] | None = None,
+    ) -> OperationResult:
+        """Permanently delete items (only called after explicit user confirmation)."""
+        if not uris:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="No items selected to delete.",
+            )
+        Gio, GLib = _load_gio()
+        affected: list[str] = []
+        errors: list[str] = []
+        total = len(uris)
+
+        for idx, uri in enumerate(uris, start=1):
+            if cancellable is not None and cancellable.is_cancelled():
+                return OperationResult(
+                    status=OperationStatus.CANCELLED,
+                    affected_uris=tuple(affected),
+                )
+            gfile = Gio.File.new_for_uri(uri)
+            name = gfile.get_basename() or uri
+            if on_progress is not None:
+                on_progress(
+                    OperationProgress(
+                        operation="delete",
+                        current_index=idx,
+                        total_items=total,
+                        current_name=name,
+                    )
+                )
+            try:
+                _delete_tree_gio(gfile, cancellable, Gio)
+                affected.append(uri)
+            except GLib.Error as exc:
+                if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                    return OperationResult(
+                        status=OperationStatus.CANCELLED,
+                        affected_uris=tuple(affected),
+                    )
+                errors.append(f"{name}: {exc.message}")
+
+        if errors and affected:
+            return OperationResult(
+                status=OperationStatus.PARTIAL,
+                affected_uris=tuple(affected),
+                error_message="; ".join(errors),
+            )
+        if errors:
+            return OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors))
+        return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+
+    def restore_from_trash(
+        self,
+        uris: list[str],
+        *,
+        cancellable=None,
+    ) -> OperationResult:
+        """Restore trashed items back to their recorded trash::orig-path parent."""
+        if not uris:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="No trashed items selected to restore.",
+            )
+        Gio, GLib = _load_gio()
+        affected: list[str] = []
+        errors: list[str] = []
+
+        for uri in uris:
+            if cancellable is not None and cancellable.is_cancelled():
+                return OperationResult(
+                    status=OperationStatus.CANCELLED,
+                    affected_uris=tuple(affected),
+                )
+            gfile = Gio.File.new_for_uri(uri)
+            try:
+                info = gfile.query_info("trash::orig-path", Gio.FileQueryInfoFlags.NONE, cancellable)
+                orig_path = info.get_attribute_byte_string("trash::orig-path")
+                if not orig_path:
+                    errors.append(f"{gfile.get_basename() or uri}: original path unknown")
+                    continue
+                target = Gio.File.new_for_path(orig_path)
+                parent = target.get_parent()
+                if parent is not None and not parent.query_exists(cancellable):
+                    parent.make_directory_with_parents(cancellable)
+                if target.query_exists(cancellable) and parent is not None:
+                    existing = self._existing_names(parent, cancellable, Gio)
+                    base = target.get_basename() or "restored"
+                    target = parent.get_child(unique_copy_name(base, existing))
+                gfile.move(target, Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, cancellable, None, None)
+                affected.append(target.get_uri())
+            except GLib.Error as exc:
+                if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                    return OperationResult(
+                        status=OperationStatus.CANCELLED,
+                        affected_uris=tuple(affected),
+                    )
+                errors.append(f"{gfile.get_basename() or uri}: {exc.message}")
+
+        if errors and affected:
+            return OperationResult(
+                status=OperationStatus.PARTIAL,
+                affected_uris=tuple(affected),
+                error_message="; ".join(errors),
+            )
+        if errors:
+            return OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors))
+        return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+
+    def empty_trash(self, *, cancellable=None) -> OperationResult:
+        """Permanently remove all items currently in trash:///."""
+        Gio, GLib = _load_gio()
+        trash_root = Gio.File.new_for_uri("trash:///")
+        try:
+            enumerator = trash_root.enumerate_children(
+                "standard::name",
+                Gio.FileQueryInfoFlags.NONE,
+                cancellable,
+            )
+        except GLib.Error as exc:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Trash is unavailable.",
+            )
+        uris: list[str] = []
+        try:
+            while True:
+                info = enumerator.next_file(cancellable)
+                if info is None:
+                    break
+                name = info.get_name()
+                if name:
+                    uris.append(trash_root.get_child(name).get_uri())
+        finally:
+            enumerator.close(cancellable)
+        if not uris:
+            return OperationResult(status=OperationStatus.COMPLETED)
+        return self.delete_permanently(uris, cancellable=cancellable)
+
     def _transfer(
         self,
         source_uris: list[str],
@@ -835,19 +1009,38 @@ class GioFileOperationsBackend:
                     target = dst_dir.get_child(new_name)
 
             overwrite = conflict == ConflictPolicy.REPLACE
+            item_start = time.monotonic()
+            last_emit = [0.0]
 
-            def _bytes_cb(done: int, total_b: int, i=idx, n=base_name) -> None:
-                if on_progress is not None:
-                    on_progress(
-                        OperationProgress(
-                            operation=op_label,
-                            current_index=i,
-                            total_items=total,
-                            current_name=n,
-                            bytes_done=done,
-                            bytes_total=total_b,
-                        )
+            def _bytes_cb(
+                done: int,
+                total_b: int,
+                i=idx,
+                n=base_name,
+                t0=item_start,
+                le=last_emit,
+            ) -> None:
+                if on_progress is None:
+                    return
+                now = time.monotonic()
+                if done < total_b and (now - le[0]) < 0.05:
+                    return
+                le[0] = now
+                elapsed = max(0.001, now - t0)
+                speed = done / elapsed if done > 0 else 0.0
+                eta = ((total_b - done) / speed) if (speed > 0 and total_b > done) else 0.0
+                on_progress(
+                    OperationProgress(
+                        operation=op_label,
+                        current_index=i,
+                        total_items=total,
+                        current_name=n,
+                        bytes_done=done,
+                        bytes_total=total_b,
+                        bytes_per_second=speed,
+                        eta_seconds=eta,
                     )
+                )
 
             try:
                 if move:
@@ -915,6 +1108,149 @@ class GioFileOperationsBackend:
             )
         return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
 
+    def delete_permanently(
+        self,
+        uris: list[str],
+        *,
+        cancellable=None,
+        on_progress: Callable[[OperationProgress], None] | None = None,
+    ) -> OperationResult:
+        """Permanently delete items (only called after explicit user confirmation)."""
+        if not uris:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="No items selected to delete.",
+            )
+        Gio, GLib = _load_gio()
+        affected: list[str] = []
+        errors: list[str] = []
+        total = len(uris)
+
+        for idx, uri in enumerate(uris, start=1):
+            if cancellable is not None and cancellable.is_cancelled():
+                return OperationResult(
+                    status=OperationStatus.CANCELLED,
+                    affected_uris=tuple(affected),
+                )
+            gfile = Gio.File.new_for_uri(uri)
+            name = gfile.get_basename() or uri
+            if on_progress is not None:
+                on_progress(
+                    OperationProgress(
+                        operation="delete",
+                        current_index=idx,
+                        total_items=total,
+                        current_name=name,
+                    )
+                )
+            try:
+                _delete_tree_gio(gfile, cancellable, Gio)
+                affected.append(uri)
+            except GLib.Error as exc:
+                if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                    return OperationResult(
+                        status=OperationStatus.CANCELLED,
+                        affected_uris=tuple(affected),
+                    )
+                errors.append(f"{name}: {exc.message}")
+
+        if errors and affected:
+            return OperationResult(
+                status=OperationStatus.PARTIAL,
+                affected_uris=tuple(affected),
+                error_message="; ".join(errors),
+            )
+        if errors:
+            return OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors))
+        return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+
+    def restore_from_trash(
+        self,
+        uris: list[str],
+        *,
+        cancellable=None,
+    ) -> OperationResult:
+        """Restore trashed items back to their recorded trash::orig-path parent."""
+        if not uris:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="No trashed items selected to restore.",
+            )
+        Gio, GLib = _load_gio()
+        affected: list[str] = []
+        errors: list[str] = []
+
+        for uri in uris:
+            if cancellable is not None and cancellable.is_cancelled():
+                return OperationResult(
+                    status=OperationStatus.CANCELLED,
+                    affected_uris=tuple(affected),
+                )
+            gfile = Gio.File.new_for_uri(uri)
+            try:
+                info = gfile.query_info("trash::orig-path", Gio.FileQueryInfoFlags.NONE, cancellable)
+                orig_path = info.get_attribute_byte_string("trash::orig-path")
+                if not orig_path:
+                    errors.append(f"{gfile.get_basename() or uri}: original path unknown")
+                    continue
+                target = Gio.File.new_for_path(orig_path)
+                parent = target.get_parent()
+                if parent is not None and not parent.query_exists(cancellable):
+                    parent.make_directory_with_parents(cancellable)
+                if target.query_exists(cancellable) and parent is not None:
+                    existing = self._existing_names(parent, cancellable, Gio)
+                    base = target.get_basename() or "restored"
+                    target = parent.get_child(unique_copy_name(base, existing))
+                gfile.move(target, Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, cancellable, None, None)
+                affected.append(target.get_uri())
+            except GLib.Error as exc:
+                if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                    return OperationResult(
+                        status=OperationStatus.CANCELLED,
+                        affected_uris=tuple(affected),
+                    )
+                errors.append(f"{gfile.get_basename() or uri}: {exc.message}")
+
+        if errors and affected:
+            return OperationResult(
+                status=OperationStatus.PARTIAL,
+                affected_uris=tuple(affected),
+                error_message="; ".join(errors),
+            )
+        if errors:
+            return OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors))
+        return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+
+    def empty_trash(self, *, cancellable=None) -> OperationResult:
+        """Permanently remove all items currently in trash:///."""
+        Gio, GLib = _load_gio()
+        trash_root = Gio.File.new_for_uri("trash:///")
+        try:
+            enumerator = trash_root.enumerate_children(
+                "standard::name",
+                Gio.FileQueryInfoFlags.NONE,
+                cancellable,
+            )
+        except GLib.Error as exc:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Trash is unavailable.",
+            )
+        uris: list[str] = []
+        try:
+            while True:
+                info = enumerator.next_file(cancellable)
+                if info is None:
+                    break
+                name = info.get_name()
+                if name:
+                    uris.append(trash_root.get_child(name).get_uri())
+        finally:
+            enumerator.close(cancellable)
+        if not uris:
+            return OperationResult(status=OperationStatus.COMPLETED)
+        return self.delete_permanently(uris, cancellable=cancellable)
+
     @staticmethod
     def _existing_names(dst_dir, cancellable, Gio) -> set[str]:
         names: set[str] = set()
@@ -934,6 +1270,37 @@ class GioFileOperationsBackend:
         finally:
             enumerator.close(cancellable)
         return names
+
+
+def open_terminal_at(uri: str) -> tuple[bool, str | None]:
+    """Open the user's XFCE/Kali terminal emulator in the given directory URI."""
+    loc = Location.from_uri(uri)
+    cwd = loc.posix_path
+    if not cwd or not os.path.isdir(cwd):
+        return False, "Open Terminal requires a local directory."
+
+    candidates = (
+        ("xfce4-terminal", ["--working-directory", cwd]),
+        ("qterminal", ["--workdir", cwd]),
+        ("x-terminal-emulator", []),
+        ("gnome-terminal", ["--working-directory", cwd]),
+        ("xterm", []),
+    )
+    for binary, args in candidates:
+        exe = shutil.which(binary)
+        if exe:
+            try:
+                subprocess.Popen(
+                    [exe, *args],
+                    cwd=cwd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return True, None
+            except OSError as exc:
+                return False, str(exc)
+    return False, "No supported terminal emulator found."
 
 
 def run_operation_async(

@@ -209,7 +209,7 @@ def test_files_desktop_entry_present_and_non_invasive() -> None:
     content = desktop_file.read_text(encoding="utf-8")
     assert "Exec=kali-ux files %U" in content
     assert "StartupWMClass=kali-ux-files" in content
-    assert "MimeType=inode/directory" not in content
+    assert "MimeType=inode/directory;" in content
 
 
 def test_startup_location_parsing_handles_uris_and_multiple_tabs(tmp_path: Path) -> None:
@@ -229,3 +229,16 @@ def test_startup_location_parsing_handles_uris_and_multiple_tabs(tmp_path: Path)
     assert model.tabs[0].location == Location.from_path(spaced)
     assert model.tabs[1].location == Location.from_path(tmp_path)
     assert model.tabs[2].location.uri == "file://fileserver/share"
+
+
+def test_resolve_mime_gicon_returns_distinct_themed_icons() -> None:
+    from kali_ux.features.files import resolve_mime_gicon
+
+    folder_icon = resolve_mime_gicon("inode/directory", is_dir=True)
+    pdf_icon = resolve_mime_gicon("application/pdf", is_dir=False)
+    py_icon = resolve_mime_gicon("text/x-python", is_dir=False)
+    img_icon = resolve_mime_gicon("image/png", is_dir=False)
+
+    assert folder_icon.to_string() != pdf_icon.to_string()
+    assert pdf_icon.to_string() != img_icon.to_string()
+    assert py_icon.to_string() is not None

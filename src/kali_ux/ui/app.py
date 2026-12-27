@@ -21,6 +21,14 @@ from kali_ux.core.lifecycle import ProcessLifecycleHandler
 from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.diagnostics.report import build_report
+from kali_ux.features.files.integration import (
+    get_default_file_manager,
+    is_kali_ux_default_file_manager,
+    is_super_e_bound_to_files,
+    launch_files_detached,
+    set_default_file_manager,
+    set_super_e_shortcut,
+)
 from kali_ux.features.snap_assist.autostart import (
     SnapWatcherProcess,
     is_snap_autostart_enabled,
@@ -44,6 +52,7 @@ from kali_ux.features.window_switcher.engine.task_view import TaskView
 from kali_ux.features.window_switcher.process import SwipeSwitchProcess
 from kali_ux.platform.commands import start_command
 from kali_ux.platform.gtk import load_gtk3
+from kali_ux.ui.pages.files import files as build_files_page
 from kali_ux.ui.pages.settings import (
     about as build_about_page,
     diagnostics_page as build_diagnostics_page,
@@ -203,6 +212,7 @@ class KaliUXWindow:
 
         build_gestures_page(self)
         build_windows_page(self)
+        build_files_page(self)
         build_diagnostics_page(self)
         build_about_page(self)
         self._apply_feature_preferences()
@@ -212,6 +222,96 @@ class KaliUXWindow:
             self.nav_list.select_row(self._nav_rows["gestures"])
         self.window.show_all()
         self.GLib.idle_add(self._finish_geometry_restore)
+
+    def launch_files(self):
+        ok, err = launch_files_detached()
+        if ok:
+            self.notify("Launched Kali UX Files.")
+        else:
+            self.notify(f"Could not launch Kali UX Files: {err}", self.Gtk.MessageType.ERROR)
+
+    def toggle_files_default_manager(self, switch):
+        if getattr(self, "_updating_files_default", False):
+            return
+        want = bool(switch.get_active())
+        currently = is_kali_ux_default_file_manager()
+        if want == currently:
+            return
+        files_cfg = self.config.setdefault("features", {}).setdefault("files", {})
+        prev = files_cfg.get("previous_default_file_manager")
+        ok, msg, recorded = set_default_file_manager(want, previous_default=prev)
+        if ok:
+            if want and recorded:
+                files_cfg["previous_default_file_manager"] = recorded
+                save_config(self.config)
+            self._set_files_default_pill(want)
+            self.notify(msg)
+        else:
+            self._updating_files_default = True
+            try:
+                switch.set_active(currently)
+            finally:
+                self._updating_files_default = False
+            self.notify(msg, self.Gtk.MessageType.ERROR)
+
+    def _set_files_default_pill(self, is_default: bool):
+        pill = getattr(self, "files_default_pill", None)
+        if pill is None:
+            return
+        current = get_default_file_manager() or "thunar.desktop"
+        self._update_pill(
+            pill,
+            "Kali UX Files" if is_default else current,
+            "running" if is_default else "stopped",
+        )
+
+    def toggle_files_super_e(self, switch):
+        if getattr(self, "_updating_files_super_e", False):
+            return
+        want = bool(switch.get_active())
+        currently = is_super_e_bound_to_files()
+        if want == currently:
+            return
+        files_cfg = self.config.setdefault("features", {}).setdefault("files", {})
+        prev = files_cfg.get("previous_super_e_command")
+        ok, msg, recorded = set_super_e_shortcut(want, previous_command=prev)
+        if ok:
+            if want and recorded:
+                files_cfg["previous_super_e_command"] = recorded
+                save_config(self.config)
+            self._set_files_super_e_pill(want)
+            self.notify(msg)
+        else:
+            self._updating_files_super_e = True
+            try:
+                switch.set_active(currently)
+            finally:
+                self._updating_files_super_e = False
+            self.notify(msg, self.Gtk.MessageType.ERROR)
+
+    def _set_files_super_e_pill(self, bound: bool):
+        pill = getattr(self, "files_super_e_pill", None)
+        if pill is None:
+            return
+        self._update_pill(
+            pill,
+            "Bound" if bound else "Not bound",
+            "running" if bound else "stopped",
+        )
+
+    def toggle_files_recent_on_home(self, switch):
+        show = bool(switch.get_active())
+        files_cfg = self.config.setdefault("features", {}).setdefault("files", {})
+        files_cfg["show_recent_on_home"] = show
+        try:
+            save_config(self.config, self.model.config_path)
+        except Exception:
+            pass
+        self.notify(
+            "Recent files will be shown on Kali UX Files Home."
+            if show
+            else "Recent files hidden on Kali UX Files Home."
+        )
 
     def _detect_design_tokens(self):
         reduced = False
@@ -848,6 +948,7 @@ class KaliUXWindow:
             clamped["width"],
             clamped["height"],
         )
+        self.window.set_position(self.Gtk.WindowPosition.NONE)
         self.window.set_default_size(clamped["width"], clamped["height"])
         self.window.resize(clamped["width"], clamped["height"])
         if clamped["x"] is not None and clamped["y"] is not None:
@@ -858,6 +959,16 @@ class KaliUXWindow:
             self.window.maximize()
 
     def _finish_geometry_restore(self):
+        if (
+            not self._window_maximized
+            and self._last_normal_geometry is not None
+        ):
+            x, y, _w, _h = self._last_normal_geometry
+            if x is not None and y is not None:
+                try:
+                    self.window.move(x, y)
+                except Exception:
+                    pass
         self._restoring_geometry = False
         return False
 
@@ -894,11 +1005,11 @@ class KaliUXWindow:
         self._save_window_geometry()
         return False
 
-    def _save_window_geometry(self):
+    def _save_window_geometry(self, *, capture_live: bool = True):
         if self._geometry_save_timer_id is not None:
             self.GLib.source_remove(self._geometry_save_timer_id)
             self._geometry_save_timer_id = None
-        if not self._window_maximized:
+        if capture_live and not self._window_maximized:
             try:
                 x, y = self.window.get_position()
                 w, h = self.window.get_size()
@@ -924,11 +1035,11 @@ class KaliUXWindow:
 
     def _on_delete_event(self, *_args):
         self._restoring_geometry = False
-        self._save_window_geometry()
+        self._save_window_geometry(capture_live=True)
         return False
 
     def _on_destroy(self, *_args):
-        self._save_window_geometry()
+        self._save_window_geometry(capture_live=False)
         self._stop_swipeswitch_on_exit()
         if self.snap_watcher_process.owns_process and not is_snap_autostart_enabled():
             self.snap_watcher_process.stop()

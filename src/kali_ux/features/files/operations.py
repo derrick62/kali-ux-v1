@@ -8,7 +8,14 @@ from enum import Enum
 from pathlib import PurePosixPath
 from typing import Protocol
 
-from kali_ux.features.files.model import HOME_URI, FileItem, Location, TabLoadState, TabState
+from kali_ux.features.files.model import (
+    HOME_URI,
+    TRASH_URI,
+    FileItem,
+    Location,
+    TabLoadState,
+    TabState,
+)
 
 
 class OperationStatus(str, Enum):
@@ -156,7 +163,7 @@ def resolve_drop_transfer(
 
 @dataclass(frozen=True)
 class OperationProgress:
-    """Progress snapshot for long-running copy, move, or trash operations."""
+    """Progress snapshot for long-running copy, move, delete, or trash operations."""
 
     operation: str
     current_index: int
@@ -164,6 +171,8 @@ class OperationProgress:
     current_name: str
     bytes_done: int = 0
     bytes_total: int = 0
+    bytes_per_second: float = 0.0
+    eta_seconds: float | None = None
 
     @property
     def fraction(self) -> float:
@@ -172,6 +181,64 @@ class OperationProgress:
         if self.total_items <= 0:
             return 0.0
         return min(1.0, max(0.0, self.current_index / self.total_items))
+
+    @property
+    def percent(self) -> int:
+        return int(round(self.fraction * 100))
+
+
+def format_eta(seconds: float | None) -> str:
+    """Format an estimated remaining time concisely (e.g. '~4s left', '~2m 10s left')."""
+    if seconds is None or seconds < 0:
+        return ""
+    secs = int(round(seconds))
+    if secs < 1:
+        return "<1s left"
+    if secs < 60:
+        return f"~{secs}s left"
+    mins, rem = divmod(secs, 60)
+    if mins < 60:
+        return f"~{mins}m {rem}s left" if rem else f"~{mins}m left"
+    hours, mins = divmod(mins, 60)
+    return f"~{hours}h {mins}m left"
+
+
+def format_transfer_rate(bytes_per_second: float) -> str:
+    """Format transfer throughput (e.g. '48.2 MB/s')."""
+    if bytes_per_second <= 0:
+        return ""
+    if bytes_per_second < 1024:
+        return f"{int(bytes_per_second)} B/s"
+    val = bytes_per_second
+    for unit in ("KB/s", "MB/s", "GB/s"):
+        val /= 1024.0
+        if val < 1024.0:
+            return f"{val:.1f} {unit}"
+    return f"{val:.1f} TB/s"
+
+
+def format_transfer_summary(progress: OperationProgress) -> str:
+    """Format live transfer metrics (percentage, bytes, speed, ETA) for the transfer card."""
+    parts: list[str] = [f"{progress.percent}%"]
+    if progress.bytes_total > 0:
+        def _fmt(b: int) -> str:
+            if b < 1024:
+                return f"{b} B"
+            v = float(b)
+            for u in ("KB", "MB", "GB", "TB"):
+                v /= 1024.0
+                if v < 1024.0:
+                    return f"{v:.1f} {u}"
+            return f"{v:.1f} PB"
+
+        parts.append(f"{_fmt(progress.bytes_done)} / {_fmt(progress.bytes_total)}")
+    rate = format_transfer_rate(progress.bytes_per_second)
+    if rate:
+        parts.append(rate)
+    eta = format_eta(progress.eta_seconds)
+    if eta:
+        parts.append(eta)
+    return " · ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -184,6 +251,10 @@ class ActionAvailability:
     can_copy: bool = False
     can_paste: bool = False
     can_trash: bool = False
+    can_permanent_delete: bool = False
+    can_restore_from_trash: bool = False
+    can_empty_trash: bool = False
+    can_open_terminal: bool = False
 
 
 def compute_action_availability(
@@ -195,6 +266,16 @@ def compute_action_availability(
     """Derive which file actions are currently valid without implying unsupported capability."""
     if tab is None or busy:
         return ActionAvailability()
+
+    if tab.location.uri == TRASH_URI:
+        sel_count = len(tab.selection)
+        has_items = bool(tab.items)
+        return ActionAvailability(
+            can_permanent_delete=(sel_count >= 1),
+            can_restore_from_trash=(sel_count >= 1),
+            can_empty_trash=has_items,
+        )
+
     is_writable_dir = (
         tab.location.uri != HOME_URI
         and not tab.location.is_virtual
@@ -210,7 +291,24 @@ def compute_action_availability(
         can_copy=(sel_count >= 1),
         can_paste=clipboard.has_items,
         can_trash=(sel_count >= 1),
+        can_permanent_delete=(sel_count >= 1),
+        can_open_terminal=(tab.location.posix_path is not None),
     )
+
+
+def is_same_folder_copy(
+    mode: ClipboardMode | None,
+    uris: Sequence[str],
+    dest_dir_uri: str,
+) -> bool:
+    """Return True if pasting a COPY clipboard back into the exact same parent directory."""
+    if mode != ClipboardMode.COPY or not uris or not dest_dir_uri:
+        return False
+    for uri in uris:
+        parent = Location.from_uri(uri).parent()
+        if parent is not None and parent.uri == dest_dir_uri:
+            return True
+    return False
 
 
 def unique_copy_name(name: str, existing_names: set[str], *, is_dir: bool = False) -> str:

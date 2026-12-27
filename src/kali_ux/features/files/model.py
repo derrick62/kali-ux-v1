@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 from urllib.parse import quote, unquote, urlparse
 
 HOME_URI = "kali-ux://home"
+TRASH_URI = "trash:///"
 
 
 class ViewMode(str, Enum):
@@ -15,6 +16,22 @@ class ViewMode(str, Enum):
 
     LIST = "list"
     ICONS = "icons"
+
+
+class IconZoom(str, Enum):
+    """Icon grid density presets (Ctrl+MouseWheel)."""
+
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+
+
+ICON_ZOOM_METRICS: dict[IconZoom, tuple[int, int, int, int]] = {
+    # zoom: (pixel_size, tile_width, tile_height, max_chars)
+    IconZoom.SMALL: (32, 78, 70, 10),
+    IconZoom.MEDIUM: (48, 92, 86, 12),
+    IconZoom.LARGE: (64, 116, 108, 15),
+}
 
 
 class SortKey(str, Enum):
@@ -66,6 +83,11 @@ class Location:
     def home(cls) -> Location:
         """Return the virtual Home landing view location."""
         return cls(uri=HOME_URI, label="Home", is_virtual=True)
+
+    @classmethod
+    def trash(cls) -> Location:
+        """Return the freedesktop Trash virtual location."""
+        return cls(uri=TRASH_URI, label="Trash", is_virtual=True)
 
     @classmethod
     def from_path(cls, path: str | PurePosixPath) -> Location:
@@ -165,6 +187,30 @@ class FileItem:
     mime_type: str = "application/octet-stream"
     is_hidden: bool = False
     is_symlink: bool = False
+    is_broken_symlink: bool = False
+    is_writable: bool = True
+    symlink_target: str | None = None
+
+
+def rename_stem_selection_end(name: str, *, is_dir: bool = False) -> int:
+    """Return the end index of the filename stem to pre-select in Rename dialogs."""
+    if is_dir or not name or name.startswith(".") and name.count(".") == 1:
+        return len(name)
+    dot = name.rfind(".")
+    if dot <= 0:
+        return len(name)
+    return dot
+
+
+def find_type_ahead_index(items: list[FileItem], prefix: str) -> int | None:
+    """Return the index of the first item whose name starts with prefix (case-insensitive)."""
+    cleaned = prefix.strip().lower()
+    if not cleaned:
+        return None
+    for idx, item in enumerate(items):
+        if item.name.lower().startswith(cleaned):
+            return idx
+    return None
 
 
 def sort_file_items(
@@ -393,6 +439,8 @@ class FilesWindowModel:
     active_tab_id: str | None = None
     preview_pane_visible: bool = False
     show_hidden: bool = False
+    show_recent_on_home: bool = True
+    icon_zoom: IconZoom = IconZoom.MEDIUM
     address_bar: AddressBarState = field(default_factory=AddressBarState)
     closed_tabs: list[Location] = field(default_factory=list)
     should_close_window: bool = False
@@ -509,6 +557,8 @@ class FilesWindowModel:
             "active_index": active_idx or 0,
             "preview_pane_visible": self.preview_pane_visible,
             "show_hidden": self.show_hidden,
+            "show_recent_on_home": self.show_recent_on_home,
+            "icon_zoom": self.icon_zoom.value,
         }
 
     @classmethod
@@ -551,11 +601,17 @@ class FilesWindowModel:
             return cls()
         raw_active = data.get("active_index", 0)
         active_idx = raw_active if isinstance(raw_active, int) and 0 <= raw_active < len(tabs) else 0
+        try:
+            zoom = IconZoom(str(data.get("icon_zoom", IconZoom.MEDIUM.value)))
+        except ValueError:
+            zoom = IconZoom.MEDIUM
         return cls(
             tabs=tabs,
             active_tab_id=tabs[active_idx].tab_id,
             preview_pane_visible=bool(data.get("preview_pane_visible", False)),
             show_hidden=bool(data.get("show_hidden", False)),
+            show_recent_on_home=bool(data.get("show_recent_on_home", True)),
+            icon_zoom=zoom,
             _next_tab_seq=seq,
         )
 
@@ -587,6 +643,23 @@ class FilesWindowModel:
             return None
         prev_idx = (idx - 1) % len(self.tabs)
         return self.activate_tab(self.tabs[prev_idx].tab_id)
+
+    def activate_tab_number(self, one_based: int) -> TabState | None:
+        """Jump directly to tab 1..8, or to the last tab for 9 (Ctrl+1..9)."""
+        if not self.tabs or one_based < 1:
+            return None
+        idx = len(self.tabs) - 1 if one_based >= 9 else one_based - 1
+        if idx >= len(self.tabs):
+            return None
+        return self.activate_tab(self.tabs[idx].tab_id)
+
+    def zoom_icons(self, delta: int) -> IconZoom:
+        """Step icon zoom preset up (+1) or down (-1)."""
+        order = (IconZoom.SMALL, IconZoom.MEDIUM, IconZoom.LARGE)
+        idx = order.index(self.icon_zoom)
+        next_idx = max(0, min(len(order) - 1, idx + (1 if delta > 0 else -1)))
+        self.icon_zoom = order[next_idx]
+        return self.icon_zoom
 
     def reorder_tab(self, from_index: int, to_index: int) -> None:
         """Move a tab from from_index to to_index while preserving active tab identity."""

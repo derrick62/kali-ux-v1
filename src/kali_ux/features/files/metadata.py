@@ -51,6 +51,7 @@ class ItemDetails:
     owner: str | None = None
     thumbnail_path: str | None = None
     text_preview: str | None = None
+    symlink_target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,7 @@ class GioMetadataProvider:
             "standard::type",
             "standard::content-type",
             "standard::size",
+            "standard::symlink-target",
             "time::modified",
             "unix::mode",
             "owner::user",
@@ -236,4 +238,5 @@ class GioMetadataProvider:
             owner=owner or None,
             thumbnail_path=thumb_str,
             text_preview=text_snippet,
+            symlink_target=info.get_symlink_target() or None,
         )

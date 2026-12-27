@@ -30,6 +30,8 @@ from kali_ux.features.files.gio_backend import (
     eject_volume_async,
     enumerate_directory_async,
     open_file_uri,
+    open_terminal_at,
+    resolve_mime_gicon,
     run_operation_async,
     watch_directory,
 )
@@ -43,21 +45,29 @@ from kali_ux.features.files.home import (
     unpin_location,
 )
 from kali_ux.features.files.metadata import (
+    MAX_DIRECT_IMAGE_PREVIEW_BYTES,
+    PREVIEWABLE_IMAGE_MIMES,
     GioMetadataProvider,
     ItemDetails,
     MetadataProvider,
     SelectionSummary,
+    freedesktop_thumbnail_path,
     summarize_selection,
 )
 from kali_ux.features.files.model import (
     HOME_URI,
+    ICON_ZOOM_METRICS,
+    TRASH_URI,
     AddressBarMode,
     FileItem,
     FilesWindowModel,
+    IconZoom,
     Location,
     SortKey,
     TabLoadState,
     ViewMode,
+    find_type_ahead_index,
+    rename_stem_selection_end,
 )
 from kali_ux.features.files.operations import (
     ActionAvailability,
@@ -74,7 +84,14 @@ from kali_ux.features.files.operations import (
     decode_uri_list,
     encode_gnome_copied_files,
     encode_uri_list,
+    format_transfer_summary,
+    is_same_folder_copy,
     resolve_drop_transfer,
+)
+from kali_ux.ui.window_state import (
+    clamp_geometry_to_workareas,
+    parse_window_geometry,
+    update_window_geometry_config,
 )
 
 DEFAULT_FILES_WIDTH = 1020
@@ -92,27 +109,48 @@ def files_session_path() -> Path:
     return state_home / "kali-ux" / "files-session.json"
 
 
-def save_files_session(model: FilesWindowModel, path: Path | None = None) -> None:
-    """Persist open tabs and UI preferences to XDG state (best-effort)."""
+def save_files_session(
+    model: FilesWindowModel,
+    path: Path | None = None,
+    *,
+    window_geometry: dict[str, object] | None = None,
+) -> None:
+    """Persist open tabs, UI preferences, and optional window geometry to XDG state."""
     target = path or files_session_path()
+    payload = model.to_session_dict()
+    if window_geometry is not None:
+        payload["window"] = window_geometry
+    elif target.is_file():
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(existing, dict) and "window" in existing:
+                payload["window"] = existing["window"]
+        except (OSError, ValueError):
+            pass
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(model.to_session_dict(), indent=2), encoding="utf-8")
+        target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     except OSError:
         pass
 
 
-def load_files_session(path: Path | None = None) -> FilesWindowModel:
-    """Load saved tab session from XDG state, falling back cleanly to a fresh Home window."""
+def load_files_session_raw(path: Path | None = None) -> dict[str, object]:
+    """Load the raw session JSON dict (for window geometry + tab restoration)."""
     target = path or files_session_path()
     if not target.is_file():
-        return FilesWindowModel()
+        return {}
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return FilesWindowModel.from_session_dict(raw)
+        return raw if isinstance(raw, dict) else {}
     except (OSError, ValueError):
-        pass
+        return {}
+
+
+def load_files_session(path: Path | None = None) -> FilesWindowModel:
+    """Load saved tab session from XDG state, falling back cleanly to a fresh Home window."""
+    raw = load_files_session_raw(path)
+    if raw:
+        return FilesWindowModel.from_session_dict(raw)
     return FilesWindowModel()
 
 
@@ -264,13 +302,17 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     return (
         build_css(t)
         + f"""
+.files-window {{
+    background-color: @theme_base_color;
+    color: @theme_fg_color;
+}}
 .files-tab-strip {{
-    padding: {t.space_xs}px {t.space_sm}px 0 {t.space_sm}px;
-    border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
-    background-color: alpha(@theme_bg_color, 0.96);
+    padding: 6px {t.space_sm}px 0 {t.space_sm}px;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.10);
+    background-color: shade(@theme_bg_color, 0.94);
 }}
 .files-tab-pill {{
-    border-radius: {t.radius_sm}px {t.radius_sm}px 0 0;
+    border-radius: 8px 8px 0 0;
     padding: 4px {t.space_sm}px;
     border: 1px solid transparent;
     border-bottom: none;
@@ -282,18 +324,63 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
 }}
 .files-tab-pill-active {{
     background-color: @theme_base_color;
-    border-color: alpha(@theme_fg_color, 0.14);
+    border-color: alpha(@theme_fg_color, 0.13);
     font-weight: 600;
 }}
 .files-nav-bar {{
-    padding: {t.space_xs}px {t.space_sm}px;
-    border-bottom: 1px solid alpha(@theme_fg_color, 0.10);
+    padding: 6px {t.space_sm}px;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
     background-color: @theme_base_color;
 }}
 .files-command-bar {{
-    padding: {t.space_xs}px {t.space_sm}px;
+    padding: 4px {t.space_sm}px;
     border-bottom: 1px solid alpha(@theme_fg_color, 0.10);
     background-color: alpha(@theme_base_color, 0.96);
+}}
+.files-transfer-card {{
+    margin: 6px {t.space_md}px;
+    padding: 10px 14px;
+    border-radius: {t.radius_md}px;
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_selected_bg_color, 0.35);
+}}
+.files-transfer-bar trough {{
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: alpha(@theme_fg_color, 0.12);
+}}
+.files-transfer-bar progress {{
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: @theme_selected_bg_color;
+}}
+.files-listbox {{
+    background-color: @theme_base_color;
+    padding: 4px 0;
+}}
+.files-listbox row {{
+    border-radius: 8px;
+    margin: 1px 8px;
+    {transition_rule}
+}}
+.files-listbox row:hover {{
+    background-color: alpha(@theme_fg_color, 0.05);
+}}
+.files-listbox row:selected {{
+    background-color: alpha(@theme_selected_bg_color, 0.22);
+    color: @theme_fg_color;
+}}
+.files-flowbox {{
+    background-color: @theme_base_color;
+}}
+.files-flowbox flowboxchild {{
+    border-radius: 8px;
+    padding: 2px;
+    {transition_rule}
+}}
+.files-flowbox flowboxchild:selected {{
+    background-color: alpha(@theme_selected_bg_color, 0.22);
+    color: @theme_fg_color;
 }}
 .files-cmd-btn {{
     padding: 5px {t.space_sm}px;
@@ -334,7 +421,7 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
 .files-sidebar {{
     padding: {t.space_sm}px;
     border-right: 1px solid alpha(@theme_fg_color, 0.10);
-    background-color: alpha(@theme_bg_color, 0.92);
+    background-color: shade(@theme_bg_color, 0.94);
 }}
 .files-sidebar-btn {{
     padding: 6px {t.space_sm}px;
@@ -366,9 +453,37 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
 .files-search-entry {{
     border-radius: {t.radius_sm}px;
 }}
+.files-col-header {{
+    padding: 4px {t.space_sm}px;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
+    background-color: alpha(@theme_bg_color, 0.90);
+    font-size: {t.font_caption_pt}pt;
+    font-weight: 600;
+}}
+.files-broken-symlink {{
+    opacity: 0.55;
+    font-style: italic;
+}}
+.files-menu-heading {{
+    font-size: {t.font_caption_pt}pt;
+    font-weight: 700;
+    opacity: 0.65;
+    padding: 4px 8px 2px 8px;
+}}
+.files-menu-check {{
+    padding: 5px 8px;
+    border-radius: 6px;
+}}
+.files-menu-check:hover {{
+    background-color: alpha(@theme_fg_color, 0.06);
+}}
+.files-menu-accel {{
+    font-size: {t.font_caption_pt}pt;
+    opacity: 0.55;
+}}
 .files-icon-tile {{
-    padding: {t.space_sm}px;
-    border-radius: {t.radius_md}px;
+    padding: 6px 4px;
+    border-radius: {t.radius_sm}px;
     border: 1px solid transparent;
     {transition_rule}
 }}
@@ -504,8 +619,157 @@ class FilesShellController:
         self.undo_stack: list[UndoRecord] = []
         self.active_progress: OperationProgress | None = None
         self.transient_error: str | None = None
+        self.status_notice: str | None = None
         self.home_snapshot: HomeSnapshot = self.home_provider.load_snapshot()
         self.refresh_active_tab()
+
+    def set_status_notice(self, message: str | None) -> None:
+        self.status_notice = message
+        self._notify()
+
+    def activate_tab_number(self, one_based: int) -> bool:
+        if self.model.activate_tab_number(one_based) is None:
+            return False
+        self.transient_error = None
+        self.refresh_active_tab()
+        return True
+
+    def zoom_icons(self, delta: int) -> IconZoom:
+        zoom = self.model.zoom_icons(delta)
+        self.status_notice = f"Icon size: {zoom.value.capitalize()}"
+        self._notify()
+        return zoom
+
+    def open_terminal_here(self, uri: str | None = None) -> tuple[bool, str | None]:
+        target_uri = uri
+        if target_uri is None:
+            tab = self.model.active_tab
+            if tab is None or tab.location.posix_path is None:
+                return False, "Open Terminal requires a local directory."
+            target_uri = tab.location.uri
+        ok, err = open_terminal_at(target_uri)
+        if ok:
+            self.status_notice = "Opened terminal"
+            self.transient_error = None
+        else:
+            self.transient_error = err or "Could not launch terminal."
+        self._notify()
+        return ok, err
+
+    def delete_permanently_selected_async(
+        self,
+        *,
+        on_done: Callable[[OperationResult], None] | None = None,
+    ) -> None:
+        tab = self.model.active_tab
+        if tab is None or not self.action_availability().can_permanent_delete:
+            res = OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Select one or more items to delete permanently.",
+            )
+            if on_done is not None:
+                on_done(res)
+            return
+        uris = list(tab.selection)
+        self.active_progress = OperationProgress(
+            operation="delete",
+            current_index=0,
+            total_items=len(uris),
+            current_name="",
+        )
+        self.transient_error = None
+        self._notify()
+
+        def _worker(cancellable, progress_cb):
+            backend = self.ops_backend
+            if isinstance(backend, GioFileOperationsBackend):
+                return backend.delete_permanently(
+                    uris, cancellable=cancellable, on_progress=progress_cb
+                )
+            return backend.move_to_trash(uris)
+
+        def _on_progress(prog: OperationProgress) -> None:
+            self.active_progress = prog
+            self._notify()
+
+        def _on_complete(result: OperationResult) -> None:
+            self.active_progress = None
+            self._active_op_cancellable = None
+            if result.status == OperationStatus.COMPLETED:
+                self.status_notice = f"Permanently deleted {len(result.affected_uris)} item(s)"
+            self._handle_operation_result(result)
+            if on_done is not None:
+                on_done(result)
+
+        self._active_op_cancellable = run_operation_async(
+            _worker, on_progress=_on_progress, on_complete=_on_complete
+        )
+
+    def restore_selected_from_trash_async(
+        self,
+        *,
+        on_done: Callable[[OperationResult], None] | None = None,
+    ) -> None:
+        tab = self.model.active_tab
+        if tab is None or not self.action_availability().can_restore_from_trash:
+            return
+        uris = list(tab.selection)
+        self.active_progress = OperationProgress(
+            operation="restore",
+            current_index=0,
+            total_items=len(uris),
+            current_name="",
+        )
+        self._notify()
+
+        def _worker(cancellable, _progress_cb):
+            backend = self.ops_backend
+            if isinstance(backend, GioFileOperationsBackend):
+                return backend.restore_from_trash(uris, cancellable=cancellable)
+            return OperationResult(status=OperationStatus.FAILED, error_message="Trash unavailable.")
+
+        def _on_complete(result: OperationResult) -> None:
+            self.active_progress = None
+            self._active_op_cancellable = None
+            if result.status == OperationStatus.COMPLETED:
+                self.status_notice = f"Restored {len(result.affected_uris)} item(s) from Trash"
+            self._handle_operation_result(result)
+            if on_done is not None:
+                on_done(result)
+
+        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+
+    def empty_trash_async(
+        self,
+        *,
+        on_done: Callable[[OperationResult], None] | None = None,
+    ) -> None:
+        if not self.action_availability().can_empty_trash:
+            return
+        self.active_progress = OperationProgress(
+            operation="empty trash",
+            current_index=1,
+            total_items=1,
+            current_name="Trash",
+        )
+        self._notify()
+
+        def _worker(cancellable, _progress_cb):
+            backend = self.ops_backend
+            if isinstance(backend, GioFileOperationsBackend):
+                return backend.empty_trash(cancellable=cancellable)
+            return OperationResult(status=OperationStatus.FAILED, error_message="Trash unavailable.")
+
+        def _on_complete(result: OperationResult) -> None:
+            self.active_progress = None
+            self._active_op_cancellable = None
+            if result.status == OperationStatus.COMPLETED:
+                self.status_notice = "Trash emptied"
+            self._handle_operation_result(result)
+            if on_done is not None:
+                on_done(result)
+
+        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
 
     @property
     def can_undo(self) -> bool:
@@ -537,6 +801,7 @@ class FilesShellController:
             return False
         save_gtk_bookmarks(updated, self._bookmarks_path)
         self.home_snapshot = self.home_provider.load_snapshot()
+        self.status_notice = f"Pinned '{label or location.label}' to Quick Access"
         self._notify()
         return True
 
@@ -548,6 +813,7 @@ class FilesShellController:
             return False
         save_gtk_bookmarks(updated, self._bookmarks_path)
         self.home_snapshot = self.home_provider.load_snapshot()
+        self.status_notice = "Removed from Quick Access"
         self._notify()
         return True
 
@@ -804,6 +1070,8 @@ class FilesShellController:
         if self._clipboard_bridge is not None:
             self._clipboard_bridge.publish(ClipboardMode.COPY, self.clipboard.uris)
         self.transient_error = None
+        n = len(self.clipboard.uris)
+        self.status_notice = f"Copied {n} {'item' if n == 1 else 'items'}"
         self._notify()
         return True
 
@@ -815,6 +1083,8 @@ class FilesShellController:
         if self._clipboard_bridge is not None:
             self._clipboard_bridge.publish(ClipboardMode.CUT, self.clipboard.uris)
         self.transient_error = None
+        n = len(self.clipboard.uris)
+        self.status_notice = f"Cut {n} {'item' if n == 1 else 'items'}"
         self._notify()
         return True
 
@@ -829,9 +1099,14 @@ class FilesShellController:
             )
         uris = list(effective.uris)
         is_cut = effective.mode == ClipboardMode.CUT
+        effective_conflict = conflict
+        if effective_conflict == ConflictPolicy.ASK and is_same_folder_copy(
+            effective.mode, uris, tab.location.uri
+        ):
+            effective_conflict = ConflictPolicy.KEEP_BOTH
         if is_cut:
             orig_parents = [Location.from_uri(u).parent() for u in uris]
-            result = self.ops_backend.move(uris, tab.location.uri, conflict=conflict)
+            result = self.ops_backend.move(uris, tab.location.uri, conflict=effective_conflict)
             if result.status == OperationStatus.COMPLETED:
                 self.clipboard.clear()
                 pairs = tuple(
@@ -844,7 +1119,7 @@ class FilesShellController:
                         UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
                     )
         else:
-            result = self.ops_backend.copy(uris, tab.location.uri, conflict=conflict)
+            result = self.ops_backend.copy(uris, tab.location.uri, conflict=effective_conflict)
         self._handle_operation_result(result)
         return result
 
@@ -864,11 +1139,16 @@ class FilesShellController:
             if on_done is not None:
                 on_done(res)
             return
+        effective_conflict = conflict
+        if effective_conflict == ConflictPolicy.ASK and is_same_folder_copy(
+            effective.mode, effective.uris, tab.location.uri
+        ):
+            effective_conflict = ConflictPolicy.KEEP_BOTH
         self._transfer_uris_async(
             list(effective.uris),
             tab.location.uri,
             is_move=(effective.mode == ClipboardMode.CUT),
-            conflict=conflict,
+            conflict=effective_conflict,
             clear_clipboard_on_move=True,
             on_done=on_done,
         )
@@ -1334,6 +1614,31 @@ class FilesShellController:
         self.refresh_active_tab()
         return self.model.show_hidden
 
+    def set_show_recent_on_home(self, show: bool, *, persist_config: bool = True) -> bool:
+        """Show or hide the Recent Files section on the Home landing view."""
+        self.model.show_recent_on_home = bool(show)
+        if persist_config:
+            try:
+                from kali_ux.core.config import load_config, save_config
+
+                cfg = load_config()
+                cfg.setdefault("features", {}).setdefault("files", {})[
+                    "show_recent_on_home"
+                ] = self.model.show_recent_on_home
+                save_config(cfg)
+            except Exception:
+                pass
+        self.status_notice = (
+            "Showing recent files on Home"
+            if self.model.show_recent_on_home
+            else "Recent files hidden on Home"
+        )
+        self._notify()
+        return self.model.show_recent_on_home
+
+    def toggle_show_recent_on_home(self) -> bool:
+        return self.set_show_recent_on_home(not self.model.show_recent_on_home)
+
     def _notify(self) -> None:
         if self._on_state_changed is not None:
             self._on_state_changed()
@@ -1357,6 +1662,17 @@ class FilesWindowShell:
         self._watched_uri: str | None = None
         self._monitor_debounce_id: int | None = None
         self._preview_seq = 0
+        self._icons_thumb_seq = 0
+        self._render_seq = 0
+        self._notice_timer_id: int | None = None
+        self._type_ahead_buf = ""
+        self._type_ahead_timer_id: int | None = None
+        self._window_geometry_cfg: dict[str, object] = {}
+        self._window_maximized = False
+        self._last_normal_geometry: tuple[int | None, int | None, int, int] | None = None
+        self._geometry_save_timer_id: int | None = None
+        self._restoring_geometry = True
+        self._rubber_band_start: tuple[float, float] | None = None
         self._context_popover = None
         self.controller = controller or FilesShellController(
             model=model,
@@ -1374,24 +1690,34 @@ class FilesWindowShell:
         self._syncing_search = False
 
         win = Gtk.Window(title="Kali UX Files")
+        win.get_style_context().add_class("files-window")
         win.set_default_size(DEFAULT_FILES_WIDTH, DEFAULT_FILES_HEIGHT)
         win.set_size_request(MIN_FILES_WIDTH, MIN_FILES_HEIGHT)
         win.set_icon_name("system-file-manager")
         if hasattr(win, "set_wmclass"):
             win.set_wmclass("kali-ux-files", "Kali UX Files")
         win.connect("key-press-event", self._on_key_press)
+        win.connect("button-press-event", self._on_window_button_press)
+        win.connect("configure-event", self._on_window_configure)
+        win.connect("window-state-event", self._on_window_state)
+        win.connect("delete-event", self._on_window_delete)
         win.connect("destroy", self._on_window_destroy)
         self.window = win
+        self._restore_window_geometry()
 
         self._install_css()
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         win.add(root)
 
-        # 1. Tab strip
+        # 1. Scrollable tab strip (handles 10+ open tabs cleanly without widening window)
+        tab_scroll = Gtk.ScrolledWindow()
+        tab_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        tab_scroll.set_shadow_type(Gtk.ShadowType.NONE)
         self._tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self._tab_strip.get_style_context().add_class("files-tab-strip")
-        root.pack_start(self._tab_strip, False, False, 0)
+        tab_scroll.add(self._tab_strip)
+        root.pack_start(tab_scroll, False, False, 0)
 
         # 2. Navigation + Breadcrumb / Ctrl+L address bar
         nav_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1513,6 +1839,20 @@ class FilesWindowShell:
         self._trash_btn.connect("clicked", lambda *_: self.controller.trash_selected_async())
         action_bar.pack_start(self._trash_btn, False, False, 0)
 
+        self._restore_trash_btn = self._make_cmd_button(
+            "edit-undo-symbolic", "Restore", "Restore selected items from Trash"
+        )
+        self._restore_trash_btn.connect(
+            "clicked", lambda *_: self.controller.restore_selected_from_trash_async()
+        )
+        action_bar.pack_start(self._restore_trash_btn, False, False, 0)
+
+        self._empty_trash_btn = self._make_cmd_button(
+            "edit-clear-all-symbolic", "Empty Trash", "Permanently empty Trash"
+        )
+        self._empty_trash_btn.connect("clicked", lambda *_: self._confirm_empty_trash())
+        action_bar.pack_start(self._empty_trash_btn, False, False, 0)
+
         # Right-aligned controls: Overflow, Details toggle, View mode, Sort
         overflow_btn = Gtk.MenuButton()
         overflow_btn.set_relief(Gtk.ReliefStyle.NONE)
@@ -1560,18 +1900,32 @@ class FilesWindowShell:
         sort_btn.set_popover(self._build_sort_popover(sort_btn))
         action_bar.pack_end(sort_btn, False, False, 0)
 
-        # Inline operation progress bar + Cancel button (hidden unless busy)
-        self._progress_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._progress_box.get_style_context().add_class("files-nav-bar")
+        # Modern Transfer Card (percentage, bytes, speed, ETA, rounded progress bar, Cancel)
+        self._progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._progress_box.get_style_context().add_class("files-transfer-card")
+        prog_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        prog_top.pack_start(
+            Gtk.Image.new_from_icon_name("document-send-symbolic", Gtk.IconSize.MENU),
+            False,
+            False,
+            0,
+        )
         self._progress_label = Gtk.Label(xalign=0.0)
-        self._progress_bar = Gtk.ProgressBar()
-        self._progress_bar.set_valign(Gtk.Align.CENTER)
+        self._progress_stats_label = Gtk.Label(xalign=1.0)
+        self._progress_stats_label.get_style_context().add_class("kali-ux-muted")
         cancel_op_btn = Gtk.Button(label="Cancel")
         cancel_op_btn.set_relief(Gtk.ReliefStyle.NONE)
+        cancel_op_btn.get_style_context().add_class("files-cmd-btn")
         cancel_op_btn.connect("clicked", lambda *_: self.controller.cancel_active_operation())
-        self._progress_box.pack_start(self._progress_label, False, False, 0)
-        self._progress_box.pack_start(self._progress_bar, True, True, 0)
-        self._progress_box.pack_end(cancel_op_btn, False, False, 0)
+        prog_top.pack_start(self._progress_label, True, True, 0)
+        prog_top.pack_end(cancel_op_btn, False, False, 0)
+        prog_top.pack_end(self._progress_stats_label, False, False, 6)
+
+        self._progress_bar = Gtk.ProgressBar()
+        self._progress_bar.get_style_context().add_class("files-transfer-bar")
+        self._progress_bar.set_valign(Gtk.Align.CENTER)
+        self._progress_box.pack_start(prog_top, False, False, 0)
+        self._progress_box.pack_start(self._progress_bar, False, False, 0)
         root.pack_start(self._progress_box, False, False, 0)
 
         # 3. Body: Sidebar + Resizable Content / Details Pane
@@ -1611,30 +1965,65 @@ class FilesWindowShell:
         home_scroll.add(self._home_box)
         self._content_stack.add_named(home_scroll, "home")
 
-        # Directory page (Detailed List view) — also drop target for external/internal files
-        dir_scroll = Gtk.ScrolledWindow()
-        dir_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        # Directory page (Detailed List view) with clickable sort column headers
+        dir_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._col_header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._col_header_box.get_style_context().add_class("files-col-header")
+        self._col_header_buttons: dict[SortKey, object] = {}
+        for key, title, expand, width_chars in (
+            (SortKey.NAME, "Name", True, 0),
+            (SortKey.MODIFIED, "Date Modified", False, 16),
+            (SortKey.TYPE, "Type", False, 16),
+            (SortKey.SIZE, "Size", False, 10),
+        ):
+            col_btn = Gtk.Button(label=title)
+            col_btn.set_relief(Gtk.ReliefStyle.NONE)
+            col_btn.get_style_context().add_class("files-crumb-btn")
+            if width_chars:
+                col_btn.set_size_request(width_chars * 8, -1)
+            col_btn.connect("clicked", lambda _w, k=key: self.controller.set_sort(k))
+            self._col_header_buttons[key] = col_btn
+            self._col_header_box.pack_start(col_btn, expand, expand, 0)
+        dir_container.pack_start(self._col_header_box, False, False, 0)
+
+        self._dir_scroll = Gtk.ScrolledWindow()
+        self._dir_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self._dir_listbox = Gtk.ListBox()
+        self._dir_listbox.get_style_context().add_class("files-listbox")
+        self._dir_listbox.set_activate_on_single_click(False)
         self._dir_listbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
         self._dir_listbox.connect("row-activated", self._on_dir_row_activated)
         self._dir_listbox.connect("selected-rows-changed", self._on_dir_selection_changed)
+        self._dir_listbox.connect("button-press-event", self._on_list_bg_button_press)
         self._install_file_drop_target(self._dir_listbox, lambda: self._active_dir_uri())
-        dir_scroll.add(self._dir_listbox)
-        self._content_stack.add_named(dir_scroll, "directory")
+        self._dir_scroll.add(self._dir_listbox)
+        dir_container.pack_start(self._dir_scroll, True, True, 0)
+        self._content_stack.add_named(dir_container, "directory")
 
-        # Directory page (Icons / Grid view)
-        icons_scroll = Gtk.ScrolledWindow()
-        icons_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Directory page (Icons / Grid view) — compact top-left packed Windows 11 Medium Icons
+        self._icons_scroll = Gtk.ScrolledWindow()
+        self._icons_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self._icons_flowbox = Gtk.FlowBox()
-        self._icons_flowbox.set_border_width(14)
-        self._icons_flowbox.set_column_spacing(12)
-        self._icons_flowbox.set_row_spacing(12)
+        self._icons_flowbox.get_style_context().add_class("files-flowbox")
+        self._icons_flowbox.set_activate_on_single_click(False)
+        self._icons_flowbox.set_valign(Gtk.Align.START)
+        self._icons_flowbox.set_halign(Gtk.Align.START)
+        self._icons_flowbox.set_homogeneous(True)
+        self._icons_flowbox.set_min_children_per_line(1)
+        self._icons_flowbox.set_max_children_per_line(24)
+        self._icons_flowbox.set_border_width(10)
+        self._icons_flowbox.set_column_spacing(6)
+        self._icons_flowbox.set_row_spacing(6)
         self._icons_flowbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
         self._icons_flowbox.connect("child-activated", self._on_icon_child_activated)
         self._icons_flowbox.connect("selected-children-changed", self._on_icon_selection_changed)
+        self._icons_flowbox.connect("button-press-event", self._on_icons_bg_button_press)
+        self._icons_flowbox.connect("motion-notify-event", self._on_icons_motion)
+        self._icons_flowbox.connect("button-release-event", self._on_icons_release)
+        self._icons_scroll.connect("scroll-event", self._on_icons_scroll_event)
         self._install_file_drop_target(self._icons_flowbox, lambda: self._active_dir_uri())
-        icons_scroll.add(self._icons_flowbox)
-        self._content_stack.add_named(icons_scroll, "icons")
+        self._icons_scroll.add(self._icons_flowbox)
+        self._content_stack.add_named(self._icons_scroll, "icons")
 
         # Loading / Empty / No-Search-Match / Error state page
         self._state_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1721,12 +2110,173 @@ class FilesWindowShell:
             self._dir_monitor = None
         self._watched_uri = None
 
+    def _restore_window_geometry(self) -> None:
+        if self.window is None:
+            return
+        self._restoring_geometry = True
+        raw = load_files_session_raw()
+        geom = parse_window_geometry(raw)
+        if geom is None:
+            self.window.set_default_size(DEFAULT_FILES_WIDTH, DEFAULT_FILES_HEIGHT)
+            self.window.set_position(self._Gtk.WindowPosition.CENTER)
+            self._last_normal_geometry = None
+            return
+        self._window_geometry_cfg = dict(raw)
+        workareas: list[tuple[int, int, int, int]] = []
+        try:
+            display = self._Gdk.Display.get_default()
+            if display is not None:
+                for idx in range(display.get_n_monitors()):
+                    mon = display.get_monitor(idx)
+                    if mon is not None:
+                        wa = mon.get_workarea()
+                        workareas.append((int(wa.x), int(wa.y), int(wa.width), int(wa.height)))
+        except Exception:
+            pass
+        clamped = clamp_geometry_to_workareas(geom, workareas)
+        self._window_maximized = bool(clamped["maximized"])
+        self._last_normal_geometry = (
+            clamped["x"],
+            clamped["y"],
+            clamped["width"],
+            clamped["height"],
+        )
+        self.window.set_position(self._Gtk.WindowPosition.NONE)
+        self.window.set_default_size(clamped["width"], clamped["height"])
+        self.window.resize(clamped["width"], clamped["height"])
+        if clamped["x"] is not None and clamped["y"] is not None:
+            self.window.move(clamped["x"], clamped["y"])
+        else:
+            self.window.set_position(self._Gtk.WindowPosition.CENTER)
+        if clamped["maximized"]:
+            self.window.maximize()
+
+    def finish_geometry_restore(self) -> bool:
+        """Re-apply saved X11 coordinates once mapped (for xfwm4) and enable live tracking."""
+        if (
+            self.window is not None
+            and not self._window_maximized
+            and self._last_normal_geometry is not None
+        ):
+            x, y, _w, _h = self._last_normal_geometry
+            if x is not None and y is not None:
+                try:
+                    self.window.move(x, y)
+                except Exception:
+                    pass
+        self._restoring_geometry = False
+        return False
+
+    def _on_window_configure(self, win, _event) -> bool:
+        if self._restoring_geometry or self._window_maximized:
+            return False
+        try:
+            x, y = win.get_position()
+            w, h = win.get_size()
+        except Exception:
+            return False
+        if w >= MIN_FILES_WIDTH and h >= MIN_FILES_HEIGHT:
+            self._last_normal_geometry = (int(x), int(y), int(w), int(h))
+            self._schedule_geometry_save()
+        return False
+
+    def _on_window_state(self, _win, event) -> bool:
+        self._window_maximized = bool(
+            event.new_window_state & self._Gdk.WindowState.MAXIMIZED
+        )
+        if not self._restoring_geometry:
+            self._schedule_geometry_save()
+        return False
+
+    def _schedule_geometry_save(self) -> None:
+        if self._geometry_save_timer_id is not None:
+            try:
+                self._GLib.source_remove(self._geometry_save_timer_id)
+            except Exception:
+                pass
+        self._geometry_save_timer_id = self._GLib.timeout_add(
+            400, self._flush_debounced_geometry_save
+        )
+
+    def _flush_debounced_geometry_save(self) -> bool:
+        self._geometry_save_timer_id = None
+        self._save_session_and_geometry()
+        return False
+
+    def _save_session_and_geometry(self, *, capture_live: bool = True) -> None:
+        if self._geometry_save_timer_id is not None:
+            try:
+                self._GLib.source_remove(self._geometry_save_timer_id)
+            except Exception:
+                pass
+            self._geometry_save_timer_id = None
+        if capture_live and self.window is not None and not self._window_maximized:
+            try:
+                x, y = self.window.get_position()
+                w, h = self.window.get_size()
+                if w >= MIN_FILES_WIDTH and h >= MIN_FILES_HEIGHT:
+                    self._last_normal_geometry = (int(x), int(y), int(w), int(h))
+            except Exception:
+                pass
+        geom: dict[str, object] | None = None
+        if self._last_normal_geometry is not None:
+            x, y, w, h = self._last_normal_geometry
+            geom = update_window_geometry_config(
+                self._window_geometry_cfg,
+                x=x,
+                y=y,
+                width=w,
+                height=h,
+                maximized=self._window_maximized,
+            )
+        if self.model.tabs:
+            save_files_session(self.model, window_geometry=geom)
+
+    def _on_window_delete(self, _win, _event) -> bool:
+        if self.controller.active_progress is not None:
+            Gtk = self._Gtk
+            dialog = Gtk.MessageDialog(
+                transient_for=self.window,
+                flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.NONE,
+                text="File operation in progress",
+            )
+            dialog.format_secondary_text(
+                "A file transfer is still running. Do you want to cancel it and close Kali UX Files?"
+            )
+            dialog.add_button("Keep Open", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Cancel Operation & Close", Gtk.ResponseType.OK)
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            resp = dialog.run()
+            dialog.destroy()
+            if resp != Gtk.ResponseType.OK:
+                return True
+        self._restoring_geometry = False
+        self._save_session_and_geometry(capture_live=True)
+        return False
+
+    def _on_window_button_press(self, _win, event) -> bool:
+        if event.button == 8:
+            self._go_back()
+            return True
+        if event.button == 9:
+            self._go_forward()
+            return True
+        return False
+
     def _on_window_destroy(self, *_args) -> None:
         self.controller.cancel_pending_load()
         self.controller.cancel_active_operation()
         self._stop_directory_monitor()
-        if self.model.tabs:
-            save_files_session(self.model)
+        if self._notice_timer_id is not None:
+            try:
+                self._GLib.source_remove(self._notice_timer_id)
+            except Exception:
+                pass
+            self._notice_timer_id = None
+        # Save without querying get_position() on an already-unmapped window.
+        self._save_session_and_geometry(capture_live=False)
 
     def _install_css(self) -> None:
         Gdk, Gtk = self._Gdk, self._Gtk
@@ -1769,83 +2319,248 @@ class FilesWindowShell:
     def _build_sort_popover(self, relative_to):
         Gtk = self._Gtk
         pop = Gtk.Popover.new(relative_to)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_border_width(8)
-        for key, title in (
-            (SortKey.NAME, "Name"),
-            (SortKey.MODIFIED, "Date Modified"),
-            (SortKey.TYPE, "Type"),
-            (SortKey.SIZE, "Size"),
-        ):
-            btn = Gtk.Button(label=title)
-            btn.set_relief(Gtk.ReliefStyle.NONE)
-            btn.get_style_context().add_class("files-sidebar-btn")
-            btn.connect(
-                "clicked",
-                lambda _w, k=key, p=pop: (p.popdown(), self.controller.set_sort(k)),
-            )
-            box.pack_start(btn, False, False, 0)
-        box.show_all()
+        box.set_size_request(190, -1)
         pop.add(box)
+
+        def _populate(*_args) -> None:
+            for child in box.get_children():
+                box.remove(child)
+            tab = self.model.active_tab
+            active_key = tab.sort_key if tab is not None else SortKey.NAME
+            descending = tab.sort_descending if tab is not None else False
+
+            hdr = Gtk.Label(label="SORT BY", xalign=0.0)
+            hdr.get_style_context().add_class("files-menu-heading")
+            box.pack_start(hdr, False, False, 0)
+
+            for key, title in (
+                (SortKey.NAME, "Name"),
+                (SortKey.MODIFIED, "Date Modified"),
+                (SortKey.TYPE, "Type"),
+                (SortKey.SIZE, "Size"),
+            ):
+                btn = self._make_menu_row(
+                    title,
+                    icon_name="object-select-symbolic" if key == active_key else None,
+                    on_click=lambda k=key: (pop.popdown(), self.controller.set_sort(k)),
+                )
+                box.pack_start(btn, False, False, 0)
+
+            box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4)
+
+            for is_desc, title in ((False, "Ascending"), (True, "Descending")):
+                btn = self._make_menu_row(
+                    title,
+                    icon_name="object-select-symbolic" if descending == is_desc else None,
+                    on_click=lambda d=is_desc, k=active_key: (
+                        pop.popdown(),
+                        self.controller.set_sort(k, descending=d),
+                    ),
+                )
+                box.pack_start(btn, False, False, 0)
+
+            box.show_all()
+
+        pop.connect("show", _populate)
+        _populate()
         return pop
+
+    def _make_menu_row(
+        self,
+        label: str,
+        *,
+        icon_name: str | None = None,
+        accel: str | None = None,
+        sensitive: bool = True,
+        on_click=None,
+    ):
+        Gtk = self._Gtk
+        btn = Gtk.Button()
+        btn.set_relief(Gtk.ReliefStyle.NONE)
+        btn.get_style_context().add_class("files-sidebar-btn")
+        btn.set_sensitive(sensitive)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        if icon_name:
+            img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+            img.set_pixel_size(14)
+            row.pack_start(img, False, False, 0)
+        else:
+            spacer = Gtk.Box()
+            spacer.set_size_request(14, -1)
+            row.pack_start(spacer, False, False, 0)
+        row.pack_start(Gtk.Label(label=label, xalign=0.0), True, True, 0)
+        if accel:
+            acc_lbl = Gtk.Label(label=accel, xalign=1.0)
+            acc_lbl.get_style_context().add_class("files-menu-accel")
+            row.pack_end(acc_lbl, False, False, 0)
+        btn.add(row)
+        if on_click is not None:
+            btn.connect("clicked", lambda *_: on_click())
+        return btn
+
+    def _make_menu_check_row(
+        self,
+        label: str,
+        *,
+        active: bool,
+        accel: str | None = None,
+        sensitive: bool = True,
+        on_toggle=None,
+    ):
+        Gtk = self._Gtk
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.get_style_context().add_class("files-menu-check")
+        chk = Gtk.CheckButton(label=label)
+        chk.set_active(active)
+        chk.set_sensitive(sensitive)
+        if on_toggle is not None:
+            chk.connect("toggled", lambda w: on_toggle(bool(w.get_active())))
+        row.pack_start(chk, True, True, 0)
+        if accel:
+            acc_lbl = Gtk.Label(label=accel, xalign=1.0)
+            acc_lbl.get_style_context().add_class("files-menu-accel")
+            row.pack_end(acc_lbl, False, False, 0)
+        return row
 
     def _build_overflow_popover(self, relative_to):
         Gtk = self._Gtk
         pop = Gtk.Popover.new(relative_to)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_border_width(8)
-
-        undo_btn = Gtk.Button(label="Undo Last Action (Ctrl+Z)")
-        undo_btn.set_relief(Gtk.ReliefStyle.NONE)
-        undo_btn.get_style_context().add_class("files-sidebar-btn")
-        undo_btn.connect(
-            "clicked",
-            lambda _w, p=pop: (p.popdown(), self.controller.undo_last_async()),
-        )
-        box.pack_start(undo_btn, False, False, 0)
-
-        reopen_btn = Gtk.Button(label="Reopen Closed Tab (Ctrl+Shift+T)")
-        reopen_btn.set_relief(Gtk.ReliefStyle.NONE)
-        reopen_btn.get_style_context().add_class("files-sidebar-btn")
-        reopen_btn.connect(
-            "clicked",
-            lambda _w, p=pop: (p.popdown(), self.controller.reopen_closed_tab()),
-        )
-        box.pack_start(reopen_btn, False, False, 0)
-
-        pin_btn = Gtk.Button(label="Pin / Unpin Current Folder")
-        pin_btn.set_relief(Gtk.ReliefStyle.NONE)
-        pin_btn.get_style_context().add_class("files-sidebar-btn")
-        pin_btn.connect(
-            "clicked",
-            lambda _w, p=pop: (p.popdown(), self._toggle_pin_active_folder()),
-        )
-        box.pack_start(pin_btn, False, False, 0)
-
-        hidden_btn = Gtk.Button(label="Toggle Hidden Files (Ctrl+H)")
-        hidden_btn.set_relief(Gtk.ReliefStyle.NONE)
-        hidden_btn.get_style_context().add_class("files-sidebar-btn")
-        hidden_btn.connect(
-            "clicked",
-            lambda _w, p=pop: (p.popdown(), self.controller.toggle_hidden()),
-        )
-        box.pack_start(hidden_btn, False, False, 0)
-
-        fb = self.controller.fallback_target
-        fb_name = fb.display_name if fb is not None else "System File Manager"
-        fb_btn = Gtk.Button(label=f"Open in {fb_name}")
-        fb_btn.set_relief(Gtk.ReliefStyle.NONE)
-        fb_btn.get_style_context().add_class("files-sidebar-btn")
-        fb_btn.set_sensitive(fb is not None)
-        fb_btn.connect(
-            "clicked",
-            lambda _w, p=pop: (p.popdown(), self.controller.open_in_native_fallback()),
-        )
-        box.pack_start(fb_btn, False, False, 0)
-
-        box.show_all()
+        box.set_size_request(275, -1)
         pop.add(box)
+
+        def _populate(*_args) -> None:
+            for child in box.get_children():
+                box.remove(child)
+
+            tab = self.model.active_tab
+            can_pin = tab is not None and not tab.location.is_virtual
+            is_pinned = can_pin and self.controller.is_user_pinned(tab.location.uri)
+            avail = self.controller.action_availability()
+
+            # Section 1: View & Home Options (real checkboxes)
+            view_hdr = Gtk.Label(label="VIEW OPTIONS", xalign=0.0)
+            view_hdr.get_style_context().add_class("files-menu-heading")
+            box.pack_start(view_hdr, False, False, 0)
+
+            box.pack_start(
+                self._make_menu_check_row(
+                    "Show hidden files",
+                    active=self.model.show_hidden,
+                    accel="Ctrl+H",
+                    on_toggle=lambda val: (
+                        self.controller.toggle_hidden() if val != self.model.show_hidden else None
+                    ),
+                ),
+                False,
+                False,
+                0,
+            )
+            box.pack_start(
+                self._make_menu_check_row(
+                    "Show recent files on Home",
+                    active=self.model.show_recent_on_home,
+                    on_toggle=lambda val: self.controller.set_show_recent_on_home(val),
+                ),
+                False,
+                False,
+                0,
+            )
+            box.pack_start(
+                self._make_menu_check_row(
+                    "Pin current folder",
+                    active=is_pinned,
+                    sensitive=can_pin,
+                    on_toggle=lambda val: self._set_active_folder_pinned(val),
+                ),
+                False,
+                False,
+                0,
+            )
+
+            box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4)
+
+            # Section 2: Quick Actions
+            act_hdr = Gtk.Label(label="ACTIONS", xalign=0.0)
+            act_hdr.get_style_context().add_class("files-menu-heading")
+            box.pack_start(act_hdr, False, False, 0)
+
+            box.pack_start(
+                self._make_menu_row(
+                    "Undo last action",
+                    icon_name="edit-undo-symbolic",
+                    accel="Ctrl+Z",
+                    sensitive=self.controller.can_undo,
+                    on_click=lambda: (pop.popdown(), self.controller.undo_last_async()),
+                ),
+                False,
+                False,
+                0,
+            )
+            box.pack_start(
+                self._make_menu_row(
+                    "Reopen closed tab",
+                    icon_name="tab-new-symbolic",
+                    accel="Ctrl+Shift+T",
+                    sensitive=bool(self.model.closed_tabs),
+                    on_click=lambda: (pop.popdown(), self.controller.reopen_closed_tab()),
+                ),
+                False,
+                False,
+                0,
+            )
+
+            box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4)
+
+            # Section 3: Open In
+            ext_hdr = Gtk.Label(label="OPEN IN", xalign=0.0)
+            ext_hdr.get_style_context().add_class("files-menu-heading")
+            box.pack_start(ext_hdr, False, False, 0)
+
+            box.pack_start(
+                self._make_menu_row(
+                    "Open terminal here",
+                    icon_name="utilities-terminal-symbolic",
+                    accel="F4",
+                    sensitive=avail.can_open_terminal,
+                    on_click=lambda: (pop.popdown(), self.controller.open_terminal_here()),
+                ),
+                False,
+                False,
+                0,
+            )
+
+            fb = self.controller.fallback_target
+            fb_name = fb.display_name if fb is not None else "System File Manager"
+            box.pack_start(
+                self._make_menu_row(
+                    f"Open in {fb_name}",
+                    icon_name="system-file-manager-symbolic",
+                    sensitive=(fb is not None),
+                    on_click=lambda: (pop.popdown(), self.controller.open_in_native_fallback()),
+                ),
+                False,
+                False,
+                0,
+            )
+
+            box.show_all()
+
+        pop.connect("show", _populate)
+        _populate()
         return pop
+
+    def _set_active_folder_pinned(self, pinned: bool) -> None:
+        tab = self.model.active_tab
+        if tab is None or tab.location.is_virtual:
+            return
+        if pinned:
+            self.controller.pin_folder(tab.location)
+        else:
+            self.controller.unpin_folder(tab.location.uri)
 
     def _render_action_bar(self) -> None:
         avail = self.controller.action_availability()
@@ -1855,6 +2570,16 @@ class FilesWindowShell:
         self._paste_btn.set_sensitive(avail.can_paste)
         self._rename_btn.set_sensitive(avail.can_rename)
         self._trash_btn.set_sensitive(avail.can_trash)
+
+        in_trash = self.model.active_tab is not None and self.model.active_tab.location.uri == TRASH_URI
+        if in_trash:
+            self._restore_trash_btn.set_sensitive(avail.can_restore_from_trash)
+            self._empty_trash_btn.set_sensitive(avail.can_empty_trash)
+            self._restore_trash_btn.show()
+            self._empty_trash_btn.show()
+        else:
+            self._restore_trash_btn.hide()
+            self._empty_trash_btn.hide()
 
         tab = self.model.active_tab
         is_list = tab is None or tab.view_mode == ViewMode.LIST
@@ -1875,9 +2600,23 @@ class FilesWindowShell:
         if prog is None:
             self._progress_box.hide()
             return
-        verb = prog.operation.capitalize()
-        name_part = f" {prog.current_name}" if prog.current_name else ""
-        self._progress_label.set_text(f"{verb} ({prog.current_index}/{prog.total_items}){name_part}")
+        verb_map = {
+            "copy": "Copying",
+            "move": "Moving",
+            "trash": "Moving to Trash",
+            "delete": "Deleting",
+            "restore": "Restoring",
+            "rename": "Renaming",
+            "create folder": "Creating folder",
+            "empty trash": "Emptying Trash",
+            "undo": "Undoing",
+        }
+        verb = verb_map.get(prog.operation.lower(), prog.operation.capitalize())
+        name_part = f" — {prog.current_name}" if prog.current_name else ""
+        self._progress_label.set_text(
+            f"{verb} ({prog.current_index}/{prog.total_items}){name_part}"
+        )
+        self._progress_stats_label.set_text(format_transfer_summary(prog))
         self._progress_bar.set_fraction(prog.fraction)
         self._progress_box.show_all()
 
@@ -2056,6 +2795,16 @@ class FilesWindowShell:
                         vol_row.pack_end(eject_btn, False, False, 0)
                     self._sidebar_box.pack_start(vol_row, False, False, 0)
 
+        self._sidebar_box.pack_start(
+            Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4
+        )
+        self._sidebar_box.pack_start(
+            self._make_sidebar_button("Trash", TRASH_URI, "user-trash-symbolic", active_uri),
+            False,
+            False,
+            0,
+        )
+
         self._sidebar_box.show_all()
 
     def _make_sidebar_button(self, label: str, uri: str, icon_name: str, active_uri: str):
@@ -2133,39 +2882,134 @@ class FilesWindowShell:
             self._render_directory_list(visible)
             self._content_stack.set_visible_child_name("directory")
 
+    def _make_item_icon_widget(self, item: FileItem, *, pixel_size: int):
+        Gtk = self._Gtk
+        try:
+            gicon = resolve_mime_gicon(item.mime_type, is_dir=item.is_dir)
+            img = Gtk.Image.new_from_gicon(gicon, Gtk.IconSize.DIALOG)
+        except Exception:
+            fallback = "folder" if item.is_dir else "text-x-generic"
+            img = Gtk.Image.new_from_icon_name(fallback, Gtk.IconSize.DIALOG)
+        img.set_pixel_size(pixel_size)
+        return img
+
     def _render_directory_icons(self, items: list[FileItem]) -> None:
-        Gtk, Pango = self._Gtk, self._Pango
+        Gtk, Pango, GLib = self._Gtk, self._Pango, self._GLib
+        self._icons_thumb_seq += 1
+        thumb_seq = self._icons_thumb_seq
+        self._render_seq += 1
+        render_seq = self._render_seq
+
+        vadj = self._icons_scroll.get_vadjustment()
+        saved_scroll = vadj.get_value() if vadj is not None else 0.0
+        tab = self.model.active_tab
+        selected_set = set(tab.selection) if tab is not None else set()
+
         for child in self._icons_flowbox.get_children():
             self._icons_flowbox.remove(child)
 
-        for item in items:
-            tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            tile.set_size_request(108, 96)
-            tile.get_style_context().add_class("files-icon-tile")
-            icon_name = "folder" if item.is_dir else "text-x-generic"
-            tile.pack_start(
-                Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.DIALOG), False, False, 0
-            )
-            lbl = Gtk.Label(label=item.name)
-            lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            lbl.set_max_width_chars(14)
-            tile.pack_start(lbl, False, False, 0)
+        pixel_size, tile_w, tile_h, max_chars = ICON_ZOOM_METRICS[self.model.icon_zoom]
+        chunk_size = 160
 
-            ev = Gtk.EventBox()
-            ev.add(tile)
-            ev.connect(
-                "button-press-event",
-                lambda w, event, fi=item: self._on_item_button_press(event, fi, w),
-            )
-            self._install_file_drag_source(ev, item)
-            if item.is_dir:
-                self._install_file_drop_target(ev, lambda u=item.uri: u)
-            child = Gtk.FlowBoxChild()
-            child._kali_item = item
-            child.add(ev)
-            self._icons_flowbox.add(child)
+        def _append_chunk(start: int) -> bool:
+            if render_seq != self._render_seq:
+                return False
+            end = min(start + chunk_size, len(items))
+            thumb_jobs: list[tuple[FileItem, object]] = []
+            for item in items[start:end]:
+                tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                tile.set_size_request(tile_w, tile_h)
+                tip = (
+                    f"{item.name} → {item.symlink_target}"
+                    if item.symlink_target
+                    else item.name
+                )
+                tile.set_tooltip_text(tip)
+                tile.get_style_context().add_class("files-icon-tile")
+                if item.is_broken_symlink:
+                    tile.get_style_context().add_class("files-broken-symlink")
 
-        self._icons_flowbox.show_all()
+                icon_img = self._make_item_icon_widget(item, pixel_size=pixel_size)
+                icon_img.set_halign(Gtk.Align.CENTER)
+                tile.pack_start(icon_img, False, False, 2)
+
+                display_name = f"🔒 {item.name}" if (item.is_dir and not item.is_writable) else item.name
+                lbl = Gtk.Label(label=display_name)
+                lbl.set_justify(Gtk.Justification.CENTER)
+                lbl.set_line_wrap(True)
+                lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                lbl.set_lines(2)
+                lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                lbl.set_max_width_chars(max_chars)
+                lbl.set_halign(Gtk.Align.CENTER)
+                tile.pack_start(lbl, False, False, 0)
+
+                child = Gtk.FlowBoxChild()
+                child._kali_item = item
+                ev = Gtk.EventBox()
+                ev.set_above_child(False)
+                ev.add(tile)
+                ev.connect(
+                    "button-press-event",
+                    lambda w, event, fi=item, c=child: self._on_item_button_press(event, fi, w, c),
+                )
+                self._install_file_drag_source(ev, item)
+                if item.is_dir:
+                    self._install_file_drop_target(ev, lambda u=item.uri: u)
+                child.add(ev)
+                self._icons_flowbox.add(child)
+                if item.uri in selected_set:
+                    self._icons_flowbox.select_child(child)
+                if not item.is_dir:
+                    thumb_jobs.append((item, icon_img))
+
+            self._icons_flowbox.show_all()
+            if thumb_jobs:
+                self._load_icon_thumbnails_async(thumb_jobs, thumb_seq)
+            if end < len(items):
+                GLib.idle_add(_append_chunk, end)
+            elif vadj is not None and saved_scroll > 0:
+                GLib.idle_add(lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1])
+            return False
+
+        _append_chunk(0)
+
+    def _load_icon_thumbnails_async(self, jobs: list[tuple[FileItem, object]], seq: int) -> None:
+        GLib = self._GLib
+
+        def _worker() -> None:
+            try:
+                from gi.repository import GdkPixbuf
+            except Exception:
+                return
+            for item, image_widget in jobs:
+                if seq != self._icons_thumb_seq:
+                    return
+                thumb_path = freedesktop_thumbnail_path(item.uri)
+                path_str = str(thumb_path) if thumb_path is not None else None
+                if (
+                    path_str is None
+                    and item.mime_type in PREVIEWABLE_IMAGE_MIMES
+                    and 0 < item.size <= MAX_DIRECT_IMAGE_PREVIEW_BYTES
+                ):
+                    loc = Location.from_uri(item.uri)
+                    if loc.posix_path and os.path.isfile(loc.posix_path):
+                        path_str = loc.posix_path
+                if path_str is None:
+                    continue
+                try:
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path_str, 56, 48, True)
+                except Exception:
+                    continue
+
+                def _apply(w=image_widget, pb=pixbuf) -> bool:
+                    if seq == self._icons_thumb_seq:
+                        w.set_from_pixbuf(pb)
+                    return False
+
+                GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _render_details_pane(self) -> None:
         Gtk, Pango = self._Gtk, self._Pango
@@ -2278,6 +3122,7 @@ class FilesWindowShell:
                     for key, value in (
                         ("Permissions", details.permissions),
                         ("Owner", details.owner),
+                        ("Symlink Target", details.symlink_target),
                     ):
                         if value:
                             k_lbl = Gtk.Label(label=key, xalign=0.0)
@@ -2343,12 +3188,50 @@ class FilesWindowShell:
             btn.connect("clicked", lambda _w, fn=callback, p=pop: (p.popdown(), fn()))
             outer.pack_start(btn, False, False, 0)
 
-        if item is not None:
-            if item.is_dir:
+        if item is None:
+            if self.model.active_tab and self.model.active_tab.location.uri == TRASH_URI:
+                _add_action(
+                    "Empty Trash",
+                    self._confirm_empty_trash,
+                    sensitive=avail.can_empty_trash,
+                )
+            else:
+                _add_action(
+                    "New Folder",
+                    self._prompt_new_folder,
+                    sensitive=avail.can_create_folder,
+                )
+                _add_action(
+                    "Paste",
+                    self._start_paste,
+                    sensitive=avail.can_paste,
+                )
+                _add_action(
+                    "Open Terminal Here",
+                    self.controller.open_terminal_here,
+                    sensitive=avail.can_open_terminal,
+                )
+        else:
+            if self.model.active_tab and self.model.active_tab.location.uri == TRASH_URI:
+                _add_action(
+                    "Restore from Trash",
+                    self.controller.restore_selected_from_trash_async,
+                    sensitive=avail.can_restore_from_trash,
+                )
+                _add_action(
+                    "Delete Permanently",
+                    self._confirm_permanent_delete,
+                    sensitive=avail.can_permanent_delete,
+                )
+            elif item.is_dir:
                 _add_action("Open", lambda i=item: self._navigate_to(Location.from_uri(i.uri)))
                 _add_action(
                     "Open in New Tab",
                     lambda i=item: self._new_tab(Location.from_uri(i.uri), activate=False),
+                )
+                _add_action(
+                    "Open Terminal Here",
+                    lambda i=item: self.controller.open_terminal_here(i.uri),
                 )
                 if self.controller.is_user_pinned(item.uri):
                     _add_action(
@@ -2432,97 +3315,163 @@ class FilesWindowShell:
             flow.add(card_btn)
         self._home_box.pack_start(flow, False, False, 0)
 
-        recent_hdr = Gtk.Label(label="Recent Files", xalign=0.0)
-        recent_hdr.get_style_context().add_class("kali-ux-muted")
-        self._home_box.pack_start(recent_hdr, False, False, 0)
-
-        if snap.recent_files:
-            recent_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            for rec in snap.recent_files:
-                rec_btn = Gtk.Button()
-                rec_btn.set_relief(Gtk.ReliefStyle.NONE)
-                rec_btn.get_style_context().add_class("files-sidebar-btn")
-                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                row.pack_start(
-                    Gtk.Image.new_from_icon_name("document-open-recent-symbolic", Gtk.IconSize.MENU),
-                    False,
-                    False,
-                    0,
-                )
-                row.pack_start(Gtk.Label(label=rec.name, xalign=0.0), True, True, 0)
-                rec_btn.add(row)
-                rec_btn.connect("clicked", lambda _w, u=rec.uri: self.controller.open_file(u))
-                recent_box.pack_start(rec_btn, False, False, 0)
-            self._home_box.pack_start(recent_box, False, False, 0)
-        else:
-            empty_recent = Gtk.Label(
-                label="No recent GTK/GIO files available yet.",
-                xalign=0.0,
+        if self.model.show_recent_on_home:
+            recent_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            recent_hdr = Gtk.Label(label="Recent Files", xalign=0.0)
+            recent_hdr.get_style_context().add_class("kali-ux-muted")
+            hide_recent_btn = Gtk.Button(label="Hide")
+            hide_recent_btn.set_relief(Gtk.ReliefStyle.NONE)
+            hide_recent_btn.get_style_context().add_class("files-crumb-btn")
+            hide_recent_btn.set_tooltip_text("Hide recent files on Home")
+            hide_recent_btn.connect(
+                "clicked", lambda *_: self.controller.set_show_recent_on_home(False)
             )
-            empty_recent.get_style_context().add_class("kali-ux-muted")
-            self._home_box.pack_start(empty_recent, False, False, 0)
+            recent_row.pack_start(recent_hdr, True, True, 0)
+            recent_row.pack_end(hide_recent_btn, False, False, 0)
+            self._home_box.pack_start(recent_row, False, False, 0)
+
+            if snap.recent_files:
+                recent_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                for rec in snap.recent_files:
+                    rec_btn = Gtk.Button()
+                    rec_btn.set_relief(Gtk.ReliefStyle.NONE)
+                    rec_btn.get_style_context().add_class("files-sidebar-btn")
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row.pack_start(
+                        Gtk.Image.new_from_icon_name(
+                            "document-open-recent-symbolic", Gtk.IconSize.MENU
+                        ),
+                        False,
+                        False,
+                        0,
+                    )
+                    row.pack_start(Gtk.Label(label=rec.name, xalign=0.0), True, True, 0)
+                    rec_btn.add(row)
+                    rec_btn.connect("clicked", lambda _w, u=rec.uri: self.controller.open_file(u))
+                    recent_box.pack_start(rec_btn, False, False, 0)
+                self._home_box.pack_start(recent_box, False, False, 0)
+            else:
+                empty_recent = Gtk.Label(
+                    label="No recent GTK/GIO files available yet.",
+                    xalign=0.0,
+                )
+                empty_recent.get_style_context().add_class("kali-ux-muted")
+                self._home_box.pack_start(empty_recent, False, False, 0)
 
         self._home_box.show_all()
 
     def _render_directory_list(self, items: list[FileItem]) -> None:
-        Gtk, Pango = self._Gtk, self._Pango
+        Gtk, Pango, GLib = self._Gtk, self._Pango, self._GLib
+        self._render_seq += 1
+        render_seq = self._render_seq
+
+        tab = self.model.active_tab
+        if tab is not None:
+            arrow = " ▼" if tab.sort_descending else " ▲"
+            for key, base_title in (
+                (SortKey.NAME, "Name"),
+                (SortKey.MODIFIED, "Date Modified"),
+                (SortKey.TYPE, "Type"),
+                (SortKey.SIZE, "Size"),
+            ):
+                btn = self._col_header_buttons.get(key)
+                if btn is not None:
+                    btn.set_label(f"{base_title}{arrow}" if tab.sort_key == key else base_title)
+
+        vadj = self._dir_scroll.get_vadjustment()
+        saved_scroll = vadj.get_value() if vadj is not None else 0.0
+        selected_set = set(tab.selection) if tab is not None else set()
+
         for child in self._dir_listbox.get_children():
             self._dir_listbox.remove(child)
 
-        for item in items:
-            row = Gtk.ListBoxRow()
-            row._kali_item = item
-            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            hbox.set_border_width(6)
-            icon_name = "folder-symbolic" if item.is_dir else "text-x-generic-symbolic"
-            hbox.pack_start(
-                Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU), False, False, 0
-            )
+        chunk_size = 160
 
-            name_lbl = Gtk.Label(label=item.name, xalign=0.0)
-            name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            hbox.pack_start(name_lbl, True, True, 0)
+        def _append_chunk(start: int) -> bool:
+            if render_seq != self._render_seq:
+                return False
+            end = min(start + chunk_size, len(items))
+            for item in items[start:end]:
+                row = Gtk.ListBoxRow()
+                row._kali_item = item
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                hbox.set_border_width(6)
+                if item.is_broken_symlink:
+                    hbox.get_style_context().add_class("files-broken-symlink")
+                hbox.pack_start(
+                    self._make_item_icon_widget(item, pixel_size=20), False, False, 0
+                )
 
-            mtime_lbl = Gtk.Label(label=format_modified_ts(item.modified_ts), xalign=0.0)
-            mtime_lbl.set_width_chars(16)
-            mtime_lbl.get_style_context().add_class("kali-ux-muted")
-            hbox.pack_start(mtime_lbl, False, False, 0)
+                label_text = item.name
+                if item.is_dir and not item.is_writable:
+                    label_text = f"{label_text} 🔒"
+                elif item.is_broken_symlink:
+                    label_text = f"{label_text} (broken link)"
+                elif item.is_symlink:
+                    label_text = f"{label_text} ↗"
+                name_lbl = Gtk.Label(label=label_text, xalign=0.0)
+                name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                hbox.pack_start(name_lbl, True, True, 0)
 
-            kind_lbl = Gtk.Label(
-                label=describe_mime_type(item.mime_type, is_dir=item.is_dir), xalign=0.0
-            )
-            kind_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            kind_lbl.set_width_chars(16)
-            kind_lbl.get_style_context().add_class("kali-ux-muted")
-            hbox.pack_start(kind_lbl, False, False, 0)
+                mtime_lbl = Gtk.Label(label=format_modified_ts(item.modified_ts), xalign=0.0)
+                mtime_lbl.set_width_chars(16)
+                mtime_lbl.get_style_context().add_class("kali-ux-muted")
+                hbox.pack_start(mtime_lbl, False, False, 0)
 
-            size_lbl = Gtk.Label(label=format_size(item.size, is_dir=item.is_dir), xalign=1.0)
-            size_lbl.set_width_chars(10)
-            size_lbl.get_style_context().add_class("kali-ux-muted")
-            hbox.pack_start(size_lbl, False, False, 0)
+                kind_lbl = Gtk.Label(
+                    label=describe_mime_type(item.mime_type, is_dir=item.is_dir), xalign=0.0
+                )
+                kind_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                kind_lbl.set_width_chars(16)
+                kind_lbl.get_style_context().add_class("kali-ux-muted")
+                hbox.pack_start(kind_lbl, False, False, 0)
 
-            ev = Gtk.EventBox()
-            ev.add(hbox)
-            ev.connect(
-                "button-press-event",
-                lambda w, event, fi=item: self._on_item_button_press(event, fi, w),
-            )
-            self._install_file_drag_source(ev, item)
-            if item.is_dir:
-                self._install_file_drop_target(ev, lambda u=item.uri: u)
-            row.add(ev)
-            self._dir_listbox.add(row)
+                size_lbl = Gtk.Label(label=format_size(item.size, is_dir=item.is_dir), xalign=1.0)
+                size_lbl.set_width_chars(10)
+                size_lbl.get_style_context().add_class("kali-ux-muted")
+                hbox.pack_start(size_lbl, False, False, 0)
 
-        self._dir_listbox.show_all()
+                ev = Gtk.EventBox()
+                ev.set_above_child(False)
+                ev.add(hbox)
+                ev.connect(
+                    "button-press-event",
+                    lambda w, event, fi=item, r=row: self._on_item_button_press(event, fi, w, r),
+                )
+                self._install_file_drag_source(ev, item)
+                if item.is_dir:
+                    self._install_file_drop_target(ev, lambda u=item.uri: u)
+                row.add(ev)
+                self._dir_listbox.add(row)
+                if item.uri in selected_set:
+                    self._dir_listbox.select_row(row)
+
+            self._dir_listbox.show_all()
+            if end < len(items):
+                GLib.idle_add(_append_chunk, end)
+            elif vadj is not None and saved_scroll > 0:
+                GLib.idle_add(lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1])
+            return False
+
+        _append_chunk(0)
 
     def _render_status(self) -> None:
         tab = self.model.active_tab
         if tab is None:
             self._status_label.set_text("")
             return
+        notice = self.controller.status_notice
+        if notice:
+            if self._notice_timer_id is not None:
+                try:
+                    self._GLib.source_remove(self._notice_timer_id)
+                except Exception:
+                    pass
+            self._notice_timer_id = self._GLib.timeout_add(3000, self._clear_status_notice)
         if tab.location.uri == HOME_URI:
             count = len(self.controller.home_snapshot.pinned)
-            self._status_label.set_text(f"Home · {count} pinned locations")
+            base = f"Home · {count} pinned locations"
+            self._status_label.set_text(f"{base}  —  {notice}" if notice else base)
             return
         if tab.load_state == TabLoadState.LOADING:
             self._status_label.set_text("Loading…")
@@ -2535,9 +3484,15 @@ class FilesWindowShell:
         else:
             base = f"{total} items"
         if selected:
-            self._status_label.set_text(f"{base} · {selected} selected")
-        else:
-            self._status_label.set_text(base)
+            base = f"{base} · {selected} selected"
+        self._status_label.set_text(f"{base}  —  {notice}" if notice else base)
+
+    def _clear_status_notice(self) -> bool:
+        self._notice_timer_id = None
+        if self.controller.status_notice is not None:
+            self.controller.status_notice = None
+            self._render_status()
+        return False
 
     # ---- Drag-and-drop & search helpers ----
 
@@ -2762,12 +3717,91 @@ class FilesWindowShell:
             return True
         return False
 
-    def _on_item_button_press(self, event, item: FileItem, widget=None) -> bool:
+    def _on_item_button_press(self, event, item: FileItem, widget=None, container=None) -> bool:
+        Gdk = self._Gdk
+        if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
+            if item.is_dir:
+                self._navigate_to(Location.from_uri(item.uri))
+            else:
+                self.controller.open_file(item.uri)
+            return True
         if event.button == 2 and item.is_dir:
             self._new_tab(Location.from_uri(item.uri), activate=False)
             return True
         if event.button == 3 and widget is not None:
+            tab = self.model.active_tab
+            if tab is not None and item.uri not in tab.selection and container is not None:
+                if tab.view_mode == ViewMode.ICONS:
+                    self._icons_flowbox.unselect_all()
+                    self._icons_flowbox.select_child(container)
+                else:
+                    self._dir_listbox.unselect_all()
+                    self._dir_listbox.select_row(container)
             self._show_context_menu(widget, item)
+            return True
+        return False
+
+    def _on_list_bg_button_press(self, listbox, event) -> bool:
+        row = listbox.get_row_at_y(int(event.y))
+        if row is not None:
+            return False
+        listbox.unselect_all()
+        if event.button == 3:
+            self._show_context_menu(listbox, None)
+            return True
+        return False
+
+    def _on_icons_bg_button_press(self, flowbox, event) -> bool:
+        child = flowbox.get_child_at_pos(int(event.x), int(event.y))
+        if child is not None:
+            self._rubber_band_start = None
+            return False
+        flowbox.unselect_all()
+        if event.button == 1:
+            self._rubber_band_start = (event.x, event.y)
+            return False
+        if event.button == 3:
+            self._show_context_menu(flowbox, None)
+            return True
+        return False
+
+    def _on_icons_motion(self, flowbox, event) -> bool:
+        if self._rubber_band_start is None:
+            return False
+        if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
+            self._rubber_band_start = None
+            return False
+        x1, y1 = self._rubber_band_start
+        rx1, rx2 = min(x1, event.x), max(x1, event.x)
+        ry1, ry2 = min(y1, event.y), max(y1, event.y)
+        if (rx2 - rx1) < 8 and (ry2 - ry1) < 8:
+            return False
+        for child in flowbox.get_children():
+            alloc = child.get_allocation()
+            intersects = (
+                alloc.x < rx2
+                and (alloc.x + alloc.width) > rx1
+                and alloc.y < ry2
+                and (alloc.y + alloc.height) > ry1
+            )
+            if intersects:
+                flowbox.select_child(child)
+            else:
+                flowbox.unselect_child(child)
+        return False
+
+    def _on_icons_release(self, _flowbox, _event) -> bool:
+        self._rubber_band_start = None
+        return False
+
+    def _on_icons_scroll_event(self, _widget, event) -> bool:
+        if not (event.state & self._Gdk.ModifierType.CONTROL_MASK):
+            return False
+        if event.direction == self._Gdk.ScrollDirection.UP or event.delta_y < 0:
+            self.controller.zoom_icons(1)
+            return True
+        if event.direction == self._Gdk.ScrollDirection.DOWN or event.delta_y > 0:
+            self.controller.zoom_icons(-1)
             return True
         return False
 
@@ -2824,8 +3858,10 @@ class FilesWindowShell:
         selected = tab.selected_items()
         if len(selected) != 1:
             return
-        new_name = self._prompt_text_dialog("Rename", "New name:", selected[0].name)
-        if new_name is None or new_name == selected[0].name:
+        item = selected[0]
+        stem_end = rename_stem_selection_end(item.name, is_dir=item.is_dir)
+        new_name = self._prompt_text_dialog("Rename", "New name:", item.name, select_end=stem_end)
+        if new_name is None or new_name == item.name:
             return
 
         def _on_done(result: OperationResult) -> None:
@@ -2835,7 +3871,14 @@ class FilesWindowShell:
 
         self.controller.rename_selected_async(new_name, on_done=_on_done)
 
-    def _prompt_text_dialog(self, title: str, prompt: str, initial: str) -> str | None:
+    def _prompt_text_dialog(
+        self,
+        title: str,
+        prompt: str,
+        initial: str,
+        *,
+        select_end: int | None = None,
+    ) -> str | None:
         Gtk = self._Gtk
         dialog = Gtk.Dialog(
             title=title,
@@ -2854,10 +3897,55 @@ class FilesWindowShell:
         entry.set_activates_default(True)
         area.pack_start(entry, False, False, 0)
         dialog.show_all()
+        entry.grab_focus()
+        if select_end is not None:
+            entry.select_region(0, select_end)
         response = dialog.run()
         value = entry.get_text() if response == Gtk.ResponseType.OK else None
         dialog.destroy()
         return value
+
+    def _confirm_permanent_delete(self) -> None:
+        tab = self.model.active_tab
+        if tab is None or not self.controller.action_availability().can_permanent_delete:
+            return
+        count = len(tab.selection)
+        Gtk = self._Gtk
+        dialog = Gtk.MessageDialog(
+            transient_for=self.window,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"Permanently delete {count} {'item' if count == 1 else 'items'}?",
+        )
+        dialog.format_secondary_text("This cannot be undone and will bypass the Trash.")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Delete Permanently", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        resp = dialog.run()
+        dialog.destroy()
+        if resp == Gtk.ResponseType.OK:
+            self.controller.delete_permanently_selected_async()
+
+    def _confirm_empty_trash(self) -> None:
+        if not self.controller.action_availability().can_empty_trash:
+            return
+        Gtk = self._Gtk
+        dialog = Gtk.MessageDialog(
+            transient_for=self.window,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Empty Trash?",
+        )
+        dialog.format_secondary_text("All items in Trash will be permanently deleted.")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Empty Trash", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        resp = dialog.run()
+        dialog.destroy()
+        if resp == Gtk.ResponseType.OK:
+            self.controller.empty_trash_async()
 
     def _start_paste(self, conflict: ConflictPolicy = ConflictPolicy.ASK) -> None:
         def _on_done(result: OperationResult) -> None:
@@ -2958,9 +4046,26 @@ class FilesWindowShell:
             if ctrl and key in (Gdk.KEY_v, Gdk.KEY_V):
                 self._start_paste()
                 return True
+            if shift and key == Gdk.KEY_Delete:
+                self._confirm_permanent_delete()
+                return True
             if key == Gdk.KEY_Delete:
                 self.controller.trash_selected_async()
                 return True
+            if key == Gdk.KEY_F4:
+                self.controller.open_terminal_here()
+                return True
+            if key == Gdk.KEY_BackSpace:
+                self._go_up()
+                return True
+            if ctrl and Gdk.KEY_1 <= key <= Gdk.KEY_9:
+                self.controller.activate_tab_number(key - Gdk.KEY_0)
+                return True
+            if not ctrl and not alt:
+                ch = chr(Gdk.keyval_to_unicode(key)) if Gdk.keyval_to_unicode(key) else ""
+                if ch and ch.isprintable() and not ch.isspace():
+                    self._handle_type_ahead(ch)
+                    return True
             if ctrl and key in (Gdk.KEY_a, Gdk.KEY_A):
                 if self.model.active_tab and self.model.active_tab.view_mode == ViewMode.ICONS:
                     self._icons_flowbox.select_all()
@@ -2999,6 +4104,40 @@ class FilesWindowShell:
             return True
         return False
 
+    def _handle_type_ahead(self, ch: str) -> None:
+        tab = self.model.active_tab
+        if tab is None or tab.location.uri == HOME_URI:
+            return
+        self._type_ahead_buf += ch
+        if self._type_ahead_timer_id is not None:
+            try:
+                self._GLib.source_remove(self._type_ahead_timer_id)
+            except Exception:
+                pass
+        self._type_ahead_timer_id = self._GLib.timeout_add(1000, self._clear_type_ahead)
+
+        visible = tab.visible_items()
+        idx = find_type_ahead_index(visible, self._type_ahead_buf)
+        if idx is None:
+            return
+        if tab.view_mode == ViewMode.ICONS:
+            children = self._icons_flowbox.get_children()
+            if idx < len(children):
+                self._icons_flowbox.unselect_all()
+                self._icons_flowbox.select_child(children[idx])
+                children[idx].grab_focus()
+        else:
+            row = self._dir_listbox.get_row_at_index(idx)
+            if row is not None:
+                self._dir_listbox.unselect_all()
+                self._dir_listbox.select_row(row)
+                row.grab_focus()
+
+    def _clear_type_ahead(self) -> bool:
+        self._type_ahead_timer_id = None
+        self._type_ahead_buf = ""
+        return False
+
 
 def parse_startup_location(raw: str) -> Location:
     """Parse a CLI or desktop-entry (%U) path or URI argument into a Location."""
@@ -3030,8 +4169,20 @@ def run_files_window(initial_locations: list[str] | str | None = None) -> int:
     Gdk, GLib, Gtk, Pango = _load_files_gtk3()
     if initial_locations:
         model = build_initial_window_model(initial_locations)
+        saved_session = load_files_session_raw()
+        if "show_recent_on_home" in saved_session:
+            model.show_recent_on_home = bool(saved_session["show_recent_on_home"])
     else:
         model = load_files_session()
+    try:
+        from kali_ux.core.config import load_config
+
+        cfg = load_config()
+        files_cfg = cfg.get("features", {}).get("files", {})
+        if isinstance(files_cfg, dict) and "show_recent_on_home" in files_cfg:
+            model.show_recent_on_home = bool(files_cfg["show_recent_on_home"])
+    except Exception:
+        pass
     shell = FilesWindowShell(model=model, gtk_stack=(Gdk, GLib, Gtk, Pango))
     window = shell.build_window()
     window.connect("destroy", Gtk.main_quit)
@@ -3042,5 +4193,6 @@ def run_files_window(initial_locations: list[str] | str | None = None) -> int:
         shell._progress_box.hide()
     if not model.preview_pane_visible:
         shell._details_scroll.hide()
+    GLib.idle_add(shell.finish_geometry_restore)
     Gtk.main()
     return 0
