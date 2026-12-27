@@ -31,7 +31,7 @@ When a workflow is not supported or is explicitly delegated, Kali UX Files may o
 | Remote `file://host/path` URIs | Preserve original URI without discarding the host authority or treating it as a local POSIX path |
 | Quick Access bookmarks | User-curated Pin/Unpin synced with `~/.config/gtk-3.0/bookmarks` alongside XDG default folders |
 | Folder search | Per-tab live folder-scoped search (`Ctrl+F`) with explicit empty-match state; whole-disk indexing remains deferred |
-| Tab session & Undo | Open tabs persist across restarts via XDG state (`files-session.json`), `Ctrl+Shift+T` reopens closed tabs, and `Ctrl+Z` undoes reversible rename/move operations |
+| Tab lifecycle & Undo | Closing a tab closes it permanently; new windows always open fresh at Home while restoring saved window geometry and UI preferences (`files-session.json`); `Ctrl+Z` undoes reversible rename/move operations |
 
 ## 3. Initial scope
 

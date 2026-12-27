@@ -302,14 +302,19 @@ class AppChoice:
 
 
 def _load_desktop_app_info(desktop_id: str):
-    """Load a DesktopAppInfo using GioUnix when available (avoids PyGI deprecation)."""
+    """Load a DesktopAppInfo using GioUnix when available, returning None if missing."""
     try:
         from gi.repository import GioUnix
 
         return GioUnix.DesktopAppInfo.new(desktop_id)
+    except TypeError:
+        return None
     except Exception:
-        Gio, _ = _load_gio()
-        return Gio.DesktopAppInfo.new(desktop_id)
+        try:
+            Gio, _ = _load_gio()
+            return Gio.DesktopAppInfo.new(desktop_id)
+        except TypeError:
+            return None
 
 
 def get_app_gicon(desktop_id: str | None):
@@ -345,6 +350,64 @@ def list_apps_for_mime(mime_type: str, *, limit: int = 10) -> list[AppChoice]:
         if len(result) >= limit:
             break
     return result
+
+
+def list_all_desktop_apps() -> list[AppChoice]:
+    """Return all user-visible installed desktop applications sorted by name."""
+    try:
+        Gio, _ = _load_gio()
+        apps = Gio.AppInfo.get_all()
+    except Exception:
+        return []
+    seen: set[str] = set()
+    result: list[AppChoice] = []
+    for app in apps:
+        if not app.should_show():
+            continue
+        app_id = app.get_id()
+        if not app_id or app_id in seen or app_id in ("kali-ux-files.desktop", "kali-ux.desktop"):
+            continue
+        seen.add(app_id)
+        name = app.get_display_name() or app.get_name() or app_id
+        result.append(AppChoice(desktop_id=str(app_id), display_name=str(name), gicon=app.get_icon()))
+    result.sort(key=lambda a: a.display_name.lower())
+    return result
+
+
+def get_default_app_for_mime(mime_type: str) -> AppChoice | None:
+    """Return the currently configured default desktop application for a MIME type."""
+    if not mime_type:
+        return None
+    try:
+        Gio, _ = _load_gio()
+        app = Gio.AppInfo.get_default_for_type(mime_type, False)
+        if app is None:
+            return None
+        app_id = app.get_id()
+        if not app_id:
+            return None
+        name = app.get_display_name() or app.get_name() or app_id
+        return AppChoice(desktop_id=str(app_id), display_name=str(name), gicon=app.get_icon())
+    except Exception:
+        return None
+
+
+def set_default_app_for_mime(mime_type: str, desktop_id: str) -> tuple[bool, str]:
+    """Set desktop_id as the user's XDG default application for mime_type via GIO."""
+    if not mime_type or not desktop_id:
+        return False, "MIME type and application ID are required."
+    try:
+        app_info = _load_desktop_app_info(desktop_id)
+        if app_info is None:
+            return False, f"Application '{desktop_id}' is not installed."
+        ok = bool(app_info.set_as_default_for_type(mime_type))
+        if not ok:
+            return False, f"Could not set {app_info.get_display_name() or desktop_id} as default."
+        name = app_info.get_display_name() or desktop_id
+        return True, f"Set {name} as default for {describe_mime_type(mime_type)}."
+    except Exception as exc:
+        msg = getattr(exc, "message", None) or str(exc) or "Could not update default application."
+        return False, msg
 
 
 def open_file_with_app(uri: str, desktop_id: str) -> OpenFileResult:

@@ -197,7 +197,7 @@ def test_gtk_bookmarks_pin_unpin_reorder_and_home_merge(tmp_path: Path) -> None:
     assert [b.label for b in load_gtk_bookmarks(bm_file)] == ["Projects"]
 
 
-def test_tab_history_duplicate_close_others_and_session_restore(tmp_path: Path) -> None:
+def test_tab_close_is_permanent_and_new_window_lands_on_home(tmp_path: Path) -> None:
     window = FilesWindowModel()
     t1 = window.active_tab
     assert t1 is not None
@@ -213,18 +213,23 @@ def test_tab_history_duplicate_close_others_and_session_restore(tmp_path: Path) 
 
     t3 = window.new_tab(Location.from_path("/var"), activate=True)
     assert window.close_tab(t3.tab_id) is False
-    reopened = window.reopen_closed_tab()
-    assert reopened is not None
-    assert reopened.location == Location.from_path("/var")
+    # Closing a tab closes it permanently (not queued for resurrection).
+    assert window.closed_tabs == []
+    assert window.reopen_closed_tab() is None
 
+    # Opening a new window lands on Home while preserving UI preferences.
+    window.show_hidden = True
+    window.show_recent_on_home = False
     session_file = tmp_path / "files-session.json"
     save_files_session(window, session_file)
     restored = load_files_session(session_file)
-    assert [t.location.uri for t in restored.tabs] == [t.location.uri for t in window.tabs]
-    assert restored.tabs[0].view_mode == ViewMode.ICONS
-    assert restored.tabs[0].sort_key == SortKey.SIZE
+    assert len(restored.tabs) == 1
+    assert restored.active_tab is not None
+    assert restored.active_tab.location == Location.home()
+    assert restored.show_hidden is True
+    assert restored.show_recent_on_home is False
 
-    assert window.close_other_tabs(t1.tab_id) == 2
+    assert window.close_other_tabs(t1.tab_id) == 1
     assert len(window.tabs) == 1
 
 

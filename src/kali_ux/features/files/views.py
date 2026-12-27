@@ -39,6 +39,8 @@ from kali_ux.features.files.gio_backend import (
     eject_volume_async,
     enumerate_directory_async,
     get_app_gicon,
+    get_default_app_for_mime,
+    list_all_desktop_apps,
     list_apps_for_mime,
     open_file_uri,
     open_file_with_app,
@@ -46,6 +48,7 @@ from kali_ux.features.files.gio_backend import (
     resolve_mime_gicon,
     run_file_in_terminal,
     run_operation_async,
+    set_default_app_for_mime,
     watch_directory,
 )
 from kali_ux.features.files.home import (
@@ -128,9 +131,14 @@ def save_files_session(
     *,
     window_geometry: dict[str, object] | None = None,
 ) -> None:
-    """Persist open tabs, UI preferences, and optional window geometry to XDG state."""
+    """Persist UI preferences and window geometry to XDG state (tabs are not resurrected)."""
     target = path or files_session_path()
-    payload = model.to_session_dict()
+    payload: dict[str, object] = {
+        "preview_pane_visible": model.preview_pane_visible,
+        "show_hidden": model.show_hidden,
+        "show_recent_on_home": model.show_recent_on_home,
+        "icon_zoom": model.icon_zoom.value,
+    }
     if window_geometry is not None:
         payload["window"] = window_geometry
     elif target.is_file():
@@ -148,7 +156,7 @@ def save_files_session(
 
 
 def load_files_session_raw(path: Path | None = None) -> dict[str, object]:
-    """Load the raw session JSON dict (for window geometry + tab restoration)."""
+    """Load the raw session JSON dict (window geometry + UI preferences)."""
     target = path or files_session_path()
     if not target.is_file():
         return {}
@@ -160,11 +168,19 @@ def load_files_session_raw(path: Path | None = None) -> dict[str, object]:
 
 
 def load_files_session(path: Path | None = None) -> FilesWindowModel:
-    """Load saved tab session from XDG state, falling back cleanly to a fresh Home window."""
+    """Create a fresh window landing on Home while restoring saved UI preferences."""
     raw = load_files_session_raw(path)
-    if raw:
-        return FilesWindowModel.from_session_dict(raw)
-    return FilesWindowModel()
+    model = FilesWindowModel()
+    if not raw:
+        return model
+    model.preview_pane_visible = bool(raw.get("preview_pane_visible", False))
+    model.show_hidden = bool(raw.get("show_hidden", False))
+    model.show_recent_on_home = bool(raw.get("show_recent_on_home", True))
+    try:
+        model.icon_zoom = IconZoom(str(raw.get("icon_zoom", IconZoom.MEDIUM.value)))
+    except ValueError:
+        model.icon_zoom = IconZoom.MEDIUM
+    return model
 
 
 def _load_files_gtk3():
@@ -747,6 +763,17 @@ class FilesShellController:
         )
         self._notify()
         return result
+
+    def set_default_app(self, mime_type: str, desktop_id: str) -> tuple[bool, str]:
+        """Set the user's default XDG application for a MIME type (e.g. video/mp4)."""
+        ok, msg = set_default_app_for_mime(mime_type, desktop_id)
+        if ok:
+            self.status_notice = msg
+            self.transient_error = None
+        else:
+            self.transient_error = msg
+        self._notify()
+        return ok, msg
 
     def run_in_terminal(self, uri: str) -> tuple[bool, str | None]:
         """Run an executable script or binary inside a terminal emulator."""
@@ -2490,8 +2517,7 @@ class FilesWindowShell:
                 height=h,
                 maximized=self._window_maximized,
             )
-        if self.model.tabs:
-            save_files_session(self.model, window_geometry=geom)
+        save_files_session(self.model, window_geometry=geom)
 
     def _on_window_delete(self, _win, _event) -> bool:
         if self.controller.active_progress is not None:
@@ -2809,18 +2835,6 @@ class FilesWindowShell:
                     accel="Ctrl+Z",
                     sensitive=self.controller.can_undo,
                     on_click=lambda: (pop.popdown(), self.controller.undo_last_async()),
-                ),
-                False,
-                False,
-                0,
-            )
-            box.pack_start(
-                self._make_menu_row(
-                    "Reopen closed tab",
-                    icon_name="tab-new-symbolic",
-                    accel="Ctrl+Shift+T",
-                    sensitive=bool(self.model.closed_tabs),
-                    on_click=lambda: (pop.popdown(), self.controller.reopen_closed_tab()),
                 ),
                 False,
                 False,
@@ -3676,37 +3690,70 @@ class FilesWindowShell:
                         icon="utilities-terminal-symbolic",
                     )
                 apps = list_apps_for_mime(item.mime_type)
-                if apps:
-                    def _build_open_with_submenu(sub_box, choices=apps, target_uri=item.uri) -> None:
-                        for app in choices:
-                            sub_box.pack_start(
-                                self._make_menu_row(
-                                    app.display_name,
-                                    icon_name="application-x-executable",
-                                    gicon=app.gicon,
-                                    on_click=lambda u=target_uri, aid=app.desktop_id: (
-                                        _close_active_sub(),
-                                        pop.popdown(),
-                                        self.controller.open_file_with(u, aid),
-                                    ),
-                                ),
-                                False,
-                                False,
-                                0,
-                            )
+                default_app = get_default_app_for_mime(item.mime_type)
+                default_id = default_app.desktop_id if default_app is not None else None
 
-                    outer.pack_start(
-                        self._make_side_submenu_row(
-                            pop,
-                            active_sub,
-                            "Open With",
-                            icon_name="applications-other-symbolic",
-                            build_items=_build_open_with_submenu,
+                def _build_open_with_submenu(
+                    sub_box,
+                    choices=apps,
+                    target=item,
+                    def_id=default_id,
+                ) -> None:
+                    for app in choices:
+                        lbl = (
+                            f"{app.display_name} (Default)"
+                            if app.desktop_id == def_id
+                            else app.display_name
+                        )
+                        sub_box.pack_start(
+                            self._make_menu_row(
+                                lbl,
+                                icon_name="application-x-executable",
+                                gicon=app.gicon,
+                                on_click=lambda u=target.uri, aid=app.desktop_id: (
+                                    _close_active_sub(),
+                                    pop.popdown(),
+                                    self.controller.open_file_with(u, aid),
+                                ),
+                            ),
+                            False,
+                            False,
+                            0,
+                        )
+                    if choices:
+                        sub_box.pack_start(
+                            Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+                            False,
+                            False,
+                            4,
+                        )
+                    sub_box.pack_start(
+                        self._make_menu_row(
+                            "Choose Another Application…",
+                            icon_name="preferences-desktop-default-applications-symbolic",
+                            on_click=lambda t=target: (
+                                _close_active_sub(),
+                                pop.popdown(),
+                                self._show_open_with_dialog(t),
+                            ),
                         ),
                         False,
                         False,
                         0,
                     )
+
+                outer.pack_start(
+                    self._make_side_submenu_row(
+                        pop,
+                        active_sub,
+                        "Open With",
+                        icon_name="applications-other-symbolic",
+                        build_items=_build_open_with_submenu,
+                    ),
+                    False,
+                    False,
+                    0,
+                )
                 if is_archive_name(item.name):
                     outer.pack_start(
                         Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4
@@ -4208,6 +4255,8 @@ class FilesWindowShell:
     def _close_tab(self, tab_id: str | None = None) -> None:
         should_close = self.controller.close_tab(tab_id)
         if should_close and self.window is not None:
+            self._restoring_geometry = False
+            self._save_session_and_geometry(capture_live=True)
             self.window.destroy()
 
     def _activate_tab(self, tab_id: str) -> None:
@@ -4260,11 +4309,6 @@ class FilesWindowShell:
         for label, cb, enabled in (
             ("Duplicate Tab", lambda tid=tab_id: self.controller.duplicate_tab(tid), True),
             (
-                "Reopen Closed Tab",
-                self.controller.reopen_closed_tab,
-                bool(self.model.closed_tabs),
-            ),
-            (
                 "Close Other Tabs",
                 lambda tid=tab_id: self.controller.close_other_tabs(tid),
                 len(self.model.tabs) > 1,
@@ -4311,7 +4355,7 @@ class FilesWindowShell:
             if item.is_dir:
                 self._navigate_to(Location.from_uri(item.uri))
             else:
-                self.controller.open_file(item.uri)
+                self._open_or_choose_app(item)
             return True
         if event.button == 2 and item.is_dir:
             self._new_tab(Location.from_uri(item.uri), activate=False)
@@ -4407,7 +4451,7 @@ class FilesWindowShell:
         if item.is_dir:
             self._navigate_to(Location.from_uri(item.uri))
         else:
-            self.controller.open_file(item.uri)
+            self._open_or_choose_app(item)
 
     def _on_icon_selection_changed(self, flowbox) -> None:
         tab = self.model.active_tab
@@ -4430,7 +4474,7 @@ class FilesWindowShell:
         if item.is_dir:
             self._navigate_to(Location.from_uri(item.uri))
         else:
-            self.controller.open_file(item.uri)
+            self._open_or_choose_app(item)
 
     def _prompt_compress(self) -> None:
         tab = self.model.active_tab
@@ -4543,6 +4587,30 @@ class FilesWindowShell:
             r.pack_start(kl, False, False, 0)
             r.pack_start(vl, True, True, 0)
             gen_box.pack_start(r, False, False, 0)
+
+        if not item.is_dir:
+            def_app = get_default_app_for_mime(item.mime_type)
+            ow_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            ow_k = Gtk.Label(label="Opens with:", xalign=0.0)
+            ow_k.set_width_chars(14)
+            ow_k.get_style_context().add_class("kali-ux-muted")
+            ow_v = Gtk.Label(
+                label=def_app.display_name if def_app is not None else "No default app",
+                xalign=0.0,
+            )
+            ow_btn = Gtk.Button(label="Change…")
+
+            def _change_default(*_args) -> None:
+                chosen = self._show_open_with_dialog(item, set_default_only=True)
+                if chosen is not None:
+                    ow_v.set_text(chosen)
+
+            ow_btn.connect("clicked", _change_default)
+            ow_row.pack_start(ow_k, False, False, 0)
+            ow_row.pack_start(ow_v, True, True, 0)
+            ow_row.pack_end(ow_btn, False, False, 0)
+            gen_box.pack_start(ow_row, False, False, 4)
+
         notebook.append_page(gen_box, Gtk.Label(label="General"))
 
         # Tab 2: Permissions (with chmod +x toggle for Kali workflows)
@@ -4649,6 +4717,123 @@ class FilesWindowShell:
         dialog.show_all()
         dialog.run()
         dialog.destroy()
+
+    def _show_open_with_dialog(
+        self,
+        item: FileItem,
+        *,
+        set_default_only: bool = False,
+    ) -> str | None:
+        """Show a searchable dialog to choose an app and optionally set it as default."""
+        Gtk = self._Gtk
+        type_desc = describe_mime_type(item.mime_type, is_dir=item.is_dir)
+        recommended = list_apps_for_mime(item.mime_type, limit=12)
+        rec_ids = {a.desktop_id for a in recommended}
+        others = [a for a in list_all_desktop_apps() if a.desktop_id not in rec_ids]
+        all_apps = recommended + others
+        current_default = get_default_app_for_mime(item.mime_type)
+
+        dialog = Gtk.Dialog(
+            title=f"Choose Application — {item.name}",
+            transient_for=self.window,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(420, 460)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        action_label = "Set as Default" if set_default_only else "Open"
+        ok_btn = dialog.add_button(action_label, Gtk.ResponseType.OK)
+        ok_btn.set_sensitive(False)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+
+        area = dialog.get_content_area()
+        area.set_border_width(14)
+        area.set_spacing(10)
+
+        hdr = Gtk.Label(
+            label=f"Select an application for {type_desc} ({item.mime_type}):",
+            xalign=0.0,
+        )
+        hdr.set_line_wrap(True)
+        area.pack_start(hdr, False, False, 0)
+
+        search = Gtk.SearchEntry()
+        search.set_placeholder_text("Search installed applications (e.g. VLC, MPV, Code)…")
+        area.pack_start(search, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(260)
+        listbox = Gtk.ListBox()
+        listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        listbox.get_style_context().add_class("files-listbox")
+        scroll.add(listbox)
+        area.pack_start(scroll, True, True, 0)
+
+        always_chk = Gtk.CheckButton(
+            label=f"Always use this application to open {type_desc} files"
+        )
+        always_chk.set_active(set_default_only or current_default is None)
+        if set_default_only:
+            always_chk.set_sensitive(False)
+        area.pack_start(always_chk, False, False, 0)
+
+        def _populate(query: str = "") -> None:
+            for child in listbox.get_children():
+                listbox.remove(child)
+            q = query.strip().lower()
+            for app in all_apps:
+                if q and q not in app.display_name.lower() and q not in app.desktop_id.lower():
+                    continue
+                row = Gtk.ListBoxRow()
+                row._kali_app = app
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                hbox.set_border_width(6)
+                if app.gicon is not None:
+                    img = Gtk.Image.new_from_gicon(app.gicon, Gtk.IconSize.LARGE_TOOLBAR)
+                else:
+                    img = Gtk.Image.new_from_icon_name(
+                        "application-x-executable", Gtk.IconSize.LARGE_TOOLBAR
+                    )
+                img.set_pixel_size(24)
+                hbox.pack_start(img, False, False, 0)
+                lbl_text = (
+                    f"{app.display_name} (Current Default)"
+                    if current_default and app.desktop_id == current_default.desktop_id
+                    else app.display_name
+                )
+                hbox.pack_start(Gtk.Label(label=lbl_text, xalign=0.0), True, True, 0)
+                row.add(hbox)
+                listbox.add(row)
+            listbox.show_all()
+
+        def _on_sel_changed(*_args) -> None:
+            ok_btn.set_sensitive(listbox.get_selected_row() is not None)
+
+        listbox.connect("selected-rows-changed", _on_sel_changed)
+        listbox.connect("row-activated", lambda *_: dialog.response(Gtk.ResponseType.OK))
+        search.connect("search-changed", lambda e: _populate(e.get_text()))
+        _populate()
+
+        dialog.show_all()
+        resp = dialog.run()
+        selected_row = listbox.get_selected_row()
+        chosen_app = getattr(selected_row, "_kali_app", None) if selected_row is not None else None
+        make_default = bool(always_chk.get_active())
+        dialog.destroy()
+
+        if resp != Gtk.ResponseType.OK or chosen_app is None:
+            return None
+
+        if make_default:
+            self.controller.set_default_app(item.mime_type, chosen_app.desktop_id)
+        if not set_default_only:
+            self.controller.open_file_with(item.uri, chosen_app.desktop_id)
+        return chosen_app.display_name
+
+    def _open_or_choose_app(self, item: FileItem) -> None:
+        res = self.controller.open_file(item.uri)
+        if not res.ok:
+            self._show_open_with_dialog(item)
 
     def _prompt_new_folder(self) -> None:
         if not self.controller.action_availability().can_create_folder:
@@ -4834,9 +5019,6 @@ class FilesWindowShell:
             or self._search_entry.has_focus()
         )
 
-        if ctrl and shift and key in (Gdk.KEY_t, Gdk.KEY_T):
-            self.controller.reopen_closed_tab()
-            return True
         if ctrl and key in (Gdk.KEY_t, Gdk.KEY_T):
             self._new_tab()
             return True

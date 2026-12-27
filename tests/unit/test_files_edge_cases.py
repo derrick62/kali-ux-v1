@@ -217,12 +217,25 @@ def test_create_file_duplicate_and_open_with_helpers(tmp_path: Path) -> None:
     assert (tmp_path / "hello (copy).txt").is_file()
 
     # Open-with helper degrades cleanly for missing app IDs and returns AppChoice objects with icons.
-    from kali_ux.features.files import AppChoice, get_app_gicon
+    from kali_ux.features.files import (
+        AppChoice,
+        get_app_gicon,
+        get_default_app_for_mime,
+        list_all_desktop_apps,
+        set_default_app_for_mime,
+    )
 
     apps = list_apps_for_mime("text/plain")
     assert isinstance(apps, list)
     assert all(isinstance(a, AppChoice) for a in apps)
+    all_apps = list_all_desktop_apps()
+    assert isinstance(all_apps, list)
+    assert all(isinstance(a, AppChoice) for a in all_apps)
     assert get_app_gicon("nonexistent-app-xyz.desktop") is None
+    assert get_default_app_for_mime("") is None
+    ok, msg = set_default_app_for_mime("video/mp4", "nonexistent-app-xyz.desktop")
+    assert ok is False
+    assert "not installed" in msg.lower()
     missing = open_file_with_app(created.affected_uris[0], "nonexistent-app-xyz.desktop")
     assert missing.ok is False
     assert missing.error_message is not None

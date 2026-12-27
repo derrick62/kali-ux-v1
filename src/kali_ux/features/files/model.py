@@ -492,10 +492,7 @@ class FilesWindowModel:
         if idx is None:
             return False
 
-        closed = self.tabs.pop(idx)
-        self.closed_tabs.append(closed.location)
-        if len(self.closed_tabs) > 20:
-            self.closed_tabs.pop(0)
+        self.tabs.pop(idx)
         self.address_bar.cancel_edit()
         if not self.tabs:
             self.active_tab_id = None
