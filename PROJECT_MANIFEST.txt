@@ -1,11 +1,9 @@
-Kali UX 0.3.0-alpha.6 — integrated feature prototype
+Kali UX 0.4.0 — Focused Desktop Experience Suite for Kali Linux XFCE (X11)
 
-Core: XDG configuration/path handling, atomic private config writes, feature registry, platform capability checks, shared X11 window-management adapter, explicit GTK3 namespace loader and diagnostics.
-UI: GTK3 theme-aware Control Center with separated page builders, feature preferences, Windows, Clipboard, Applications, Productivity, Appearance, Gestures, Privacy, Diagnostics and About.
-Features: SwipeSwitch (current public gesture parser/recognizer/controller behavior) with a supervised Control Center process lifecycle, shared gesture input/action routing/conflict scan, Task View, Window Peek, Snap Assist, Clipboard History, Quick Panel, timed Focus Tools, XDG Application Launcher and identity-aware Layout Memory.
+Core: XDG configuration/path handling, atomic private config writes, static feature registry, five-state lifecycle contract, platform capability checks, shared X11 WindowService adapter, explicit GTK3 namespace loader, design tokens, and read-only diagnostics.
+UI: Modernized GTK3 Control Center (SwipeSwitch, Snap Assist, Files, Diagnostics, About) with remembered window size and position.
+Features: SwipeSwitch (3- and 4-finger touchpad gestures with shared gesture input/action routing/conflict scan), Task View, Window Peek, Snap Assist (top-center Snap Bar, edge-drop watcher, Super+Z Snap Layouts, Super+Arrow native tiling), and Kali UX Files (Windows 11-inspired GTK3/GIO tabbed file explorer with live search, rubber-band multi-selection, drag-and-drop, X11 clipboard interop, async Transfer Card, native archives, side-opening Open With & Set Default App, 3-tab Properties, and opt-in Super+E with Thunar fallback).
 
-Verification: 88 passed, 0 skipped; Python compilation, CLI smoke tests, Ruff lint and Ruff formatting passed in the build container. See docs/VERIFICATION_REPORT.md.
+Verification: 171 passed, 0 failed; Python compilation and native Debian .deb build (dist/kali-ux_0.4.0_all.deb) passed.
 
-Not verified: physical touchpad and libinput permissions/coexistence, live GTK/XFCE behavior, multi-monitor geometry, fullscreen interactions, package lifecycle, Wayland. The gesture provider still uses libinput debug-events and requires target-desktop validation.
-
-Not shipped: Debian package, signed APT repository, autostart entry, systemd user unit or privileged helper.
+Packaging: Native Debian package built via ./scripts/build-deb.sh with SHA-256 checksums in dist/SHA256SUMS.txt. Autostart, default file manager, and XFCE shortcuts are strictly opt-in.

@@ -1,85 +1,84 @@
-# Kali UX
-
-**Kali UX** is a desktop productivity suite for **Kali Linux** and Debian-based **X11 / XFCE** desktops. It brings smooth multi-finger touchpad gestures, an overview Task View, and Windows 11-style window snapping to XFCE—while letting `xfwm4` remain in full control of your windows and never mutating system settings behind your back.
-
-> **Current release:** `0.3.0-beta.1` (`0.3.0~b1-1`) · **113 unit tests passing** · Portable `.deb` package (`dist/kali-ux_0.3.0~b1-1_all.deb`)
+<div align="center">
+  <img src="packaging/icons/kali-ux.svg" alt="Kali UX Logo" width="104" height="104" />
+  <h1>Kali UX</h1>
+  <p><strong>A modern, native desktop-experience layer for Kali Linux XFCE.</strong></p>
+  <p>
+    Smooth multi-finger touchpad gestures, Windows 11-style window snapping, Task View, and a tabbed GTK3/GIO file explorer—built to coexist cleanly with <code>xfwm4</code> and Thunar.
+  </p>
+  <p>
+    <a href="#features">Features</a> &middot;
+    <a href="#installation">Installation</a> &middot;
+    <a href="#controls--shortcuts">Controls &amp; Shortcuts</a> &middot;
+    <a href="#requirements">Requirements</a> &middot;
+    <a href="#documentation">Documentation</a>
+  </p>
+  <p>
+    <code>v0.4.0</code> &middot;
+    <code>Kali Linux / Debian (X11 + XFCE)</code> &middot;
+    <code>GTK 3 &amp; GIO</code> &middot;
+    <code>MIT License</code>
+  </p>
+</div>
 
 ---
 
-## Why Kali UX?
+## Philosophy
 
-XFCE is fast, stable, and lightweight, but out of the box it lacks the fluid navigation and window-management ergonomics of modern desktops. Kali UX bridges that gap cleanly:
+XFCE is fast, reliable, and lightweight, but out of the box it lacks the fluid navigation, window-tiling ergonomics, and modern file-browsing workflow of newer desktops. **Kali UX** bridges that gap with three strict rules:
 
-- **No window manager replacement:** `xfwm4` stays authoritative for focus, stacking, and window borders.
-- **Explicit, opt-in behavior:** Nothing runs at login, binds global hotkeys, or touches system configuration unless you enable it.
-- **Built for X11:** Uses native GTK 3, `libwnck`, `libinput`, and standard X11 tools (`wmctrl`, `xprop`).
+- **Integrate, never replace:** `xfwm4`, Thunar, `xfdesktop`, and native XDG services stay intact and authoritative.
+- **Explicit and opt-in:** Installing Kali UX never starts background daemons, enables autostart, changes your default file manager, or binds global shortcuts without your consent.
+- **Local, unprivileged, private:** Runs strictly as your normal desktop user with zero telemetry and zero root privileges.
 
 ---
 
 ## Features
 
-- **SwipeSwitch (Touchpad Gestures):** Switch between recent windows, open Task View, reveal the desktop, and move across virtual workspaces using 3- and 4-finger touchpad swipes.
-- **Task View & Window Peek:** Full-screen window grid with live window thumbnails, search filtering, workspace pills, keyboard navigation, and a `×` close button on every card.
-- **Snap Assist (Windows 11-Style Tiling):** Drag a window to the top-center **Snap Bar** or screen edges to snap it into halves or quarters, then pick which window fills the remaining space—or press `Super+Z` / `Super+Arrow` to snap with the keyboard.
-- **GTK 3 Control Center:** Manage SwipeSwitch and Snap Assist, toggle login autostart, run read-only diagnostics, and pick up right where you left off with remembered window size and position.
+### Kali UX Files (`kali-ux files`)
+A Windows 11-inspired GTK3/GIO file explorer designed to work alongside Thunar:
+- **Multi-tab browsing** with interactive breadcrumbs, `Ctrl+L` path entry, per-folder scroll memory, and automatic subfolder highlight when navigating Back or Up.
+- **Home & Live Search** featuring user-curated Quick Access (synced with GTK bookmarks), toggleable Recent Files, ejectable removable volumes, and folder-scoped `Ctrl+F` search.
+- **Detailed List & Icons Grid** with themed MIME icons, async thumbnails, `Ctrl+Scroll` icon zoom, `Ctrl+Click` / `Shift+Click`, visible rubber-band multi-selection, and drag-and-drop.
+- **Async File Operations & Built-in Transfer Card** with live speed, ETA, cancellation, X11 clipboard interoperability with Thunar, native archive compression/extraction (`.zip`, `.tar.gz`, `.tar.xz`), side-opening **Open With** / **Set Default App**, and a 3-tab **Properties** dialog (`chmod +x` and SHA-256/MD5 checksums).
+- **Resilient `Super+E` fallback:** Opt-in shortcut opens Kali UX Files when set as default and falls back seamlessly to Thunar otherwise.
+
+### SwipeSwitch
+Fluid multi-finger touchpad navigation powered by `libinput`:
+- **3-finger horizontal swipes** cycle through open windows in most-recently-used (MRU) order.
+- **3-finger swipe up / down** toggles **Task View** and **Show Desktop** (with safe window restoration).
+- **4-finger horizontal swipes** move smoothly across virtual workspaces.
+
+### Task View & Window Peek
+- Full-screen window overview grid with live thumbnails, type-to-filter search, workspace pills, keyboard navigation, and per-card `×` close buttons.
+- Best-effort GdkX11 previews with automatic icon fallback—kept briefly in memory and never written to disk.
+
+### Snap Assist
+- Drag any window to the **top-center Snap Bar** to pick a half or quarter layout, or to a screen edge to snap and choose what fills the remaining space.
+- Press **`Super+Z`** for the floating **Snap Layout Picker** or **`Super+Arrow`** for native `xfwm4` tiling (opt-in).
+
+### Control Center & Diagnostics (`kali-ux gui`)
+- One theme-aware GTK 3 window to manage **SwipeSwitch**, **Snap Assist**, **Kali UX Files**, and read-only **Diagnostics** (capability checks and gesture-daemon conflict scanning), with remembered window size and position.
 
 ---
 
-## Controls at a Glance
+## Installation
 
-| Input | Action |
-|---|---|
-| **3-finger swipe left / right** | Cycle through open windows (MRU switcher overlay) |
-| **3-finger swipe up** | Open Task View (or restore windows after Show Desktop) |
-| **3-finger swipe down** | Show Desktop (minimize visible windows cleanly) |
-| **4-finger swipe left / right** | Switch virtual workspaces |
-| **Drag window to top-center** | Open the floating **Snap Bar** to pick a half/quarter layout |
-| **Drag window to screen edge** | Snap and open **Snap Assist** to fill the remaining space |
-| **`Super+Z`** | Open the floating **Snap Layout Picker** |
+### Install from the `.deb` package (Recommended)
 
----
-
-## Requirements
-
-- **OS:** Kali Linux, Debian, or Ubuntu (64-bit)
-- **Session:** **X11** with **XFCE (`xfwm4`)** *(Wayland is not supported)*
-- **Touchpad gestures:** User must be in the `input` group so `libinput` can read touchpad events (`sudo usermod -aG input $USER`, then log out and back in)
-- **Never run as root:** Always run `kali-ux` commands as your normal desktop user
-
----
-
-## Install, Run & Uninstall
-
-### Install from `.deb` (Recommended)
-
-Build or download the `.deb` package, then install it with `apt`:
+Download `kali-ux_0.4.0_all.deb` from Releases (or build locally with `./scripts/build-deb.sh`) and install with `apt`:
 
 ```bash
-./scripts/build-deb.sh
-sudo apt install ./dist/kali-ux_0.3.0~b1-1_all.deb
+sudo apt install ./dist/kali-ux_0.4.0_all.deb
 ```
 
-Reinstall / upgrade the same version:
+### Quick Start
+
+Run as your normal desktop user (never as root):
 
 ```bash
-sudo apt install --reinstall ./dist/kali-ux_0.3.0~b1-1_all.deb
-```
-
-### First-Time Setup & Launch
-
-```bash
-kali-ux init
-kali-ux gui
-```
-
-### Everyday CLI Commands
-
-```bash
-kali-ux gui                             # Open the Control Center
-kali-ux status                          # Check enabled features and capabilities
-kali-ux swipeswitch --check             # Verify X11 and touchpad readiness
-kali-ux swipeswitch --autostart on|off  # Toggle SwipeSwitch login autostart
-kali-ux snap --watch                    # Run the Snap Assist background watcher
+kali-ux init          # Create default user config
+kali-ux gui           # Open the Kali UX Control Center
+kali-ux files         # Launch Kali UX Files directly
 ```
 
 ### Uninstall
@@ -88,43 +87,50 @@ kali-ux snap --watch                    # Run the Snap Assist background watcher
 sudo apt remove kali-ux
 ```
 
-*(For source-based installation and full cleanup steps, see [`docs/INSTALL.md`](docs/INSTALL.md).)*
+*For source installation, autostart toggles, and full configuration cleanup, see [docs/INSTALL.md](docs/INSTALL.md).*
 
 ---
 
-## Troubleshooting
+## Controls & Shortcuts
 
-- **"Wayland is not supported":** Log out and choose an **X11 / XFCE** session at the login screen.
-- **Touchpad not detected or permission denied:** Add yourself to the `input` group (`sudo usermod -aG input $USER`), then log out and back in.
-- **Gestures conflict with another app:** Open **Diagnostics** in `kali-ux gui` to check for competing daemons such as `libinput-gestures`, `touchegg`, `fusuma`, or `gebaar`.
+| Input | Action |
+|---|---|
+| **3-finger swipe left / right** | Cycle open windows (MRU switcher) |
+| **3-finger swipe up** | Open Task View (or restore after Show Desktop) |
+| **3-finger swipe down** | Show Desktop |
+| **4-finger swipe left / right** | Switch virtual workspaces |
+| **Drag window to top-center** | Open the floating **Snap Bar** |
+| **Drag window to screen edge** | Snap and open **Snap Assist** |
+| **`Super+Z`** *(opt-in)* | Open the **Snap Layout Picker** |
+| **`Super+Arrow`** *(opt-in)* | Native `xfwm4` half/quarter tiling |
+| **`Super+E`** *(opt-in)* | Open **Kali UX Files** (automatic fallback to **Thunar**) |
 
 ---
 
-## Development & Architecture
+## Requirements
 
-```text
-src/kali_ux/
-  core/             configuration, XDG paths, events, lifecycle, feature registry
-  platform/         capability checks, safe command runner, GTK3 & X11/wmctrl adapters
-  services/         shared window, shortcut, and notification services
-  features/         swipeswitch (window_switcher), snap_assist, window_overview, window_peek
-  control_center/   feature preference model and application controller
-  diagnostics/      read-only environment and gesture-conflict reporting
-  design/           design tokens and CSS theming
-  ui/               GTK3 Control Center shell, pages, and window state persistence
+- **OS:** Kali Linux, Debian, or Ubuntu (64-bit)
+- **Session:** **X11** with **XFCE (`xfwm4`)** *(Wayland is not supported)*
+- **Touchpad gestures:** Your user must be in the `input` group so `libinput` can read touchpad events:
+  ```bash
+  sudo usermod -aG input "$USER"
+  # Log out and back in for the group change to take effect
+  ```
+- **Troubleshooting:** Run `kali-ux swipeswitch --check` or open **Diagnostics** in `kali-ux gui` to verify X11, touchpad access, and competing gesture daemons (`libinput-gestures`, `touchegg`, `fusuma`, `gebaar`).
 
-tests/              unit and component tests (113 passed)
-docs/               install, feature, architecture, and verification documentation
-debian/             Debian packaging metadata and install rules
-scripts/            build and verification helpers
-```
+---
 
-Run checks locally:
+## Documentation
 
-```bash
-python3 -m compileall -q src tests
-PYTHONPATH=src python3 -m pytest -q
-./scripts/build-deb.sh
-```
+- [Installation & Uninstall Guide](docs/INSTALL.md)
+- [Feature Inventory](docs/FEATURES.md)
+- [Kali UX Files Specification](docs/FILES_EXPERIENCE.md)
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [Development & Testing](docs/DEVELOPMENT.md)
+- [Changelog](CHANGELOG.md)
 
-See [`docs/FEATURES.md`](docs/FEATURES.md), [`docs/TESTING.md`](docs/TESTING.md), and [`CHANGELOG.md`](CHANGELOG.md) for deeper technical details.
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
