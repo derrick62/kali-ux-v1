@@ -2279,7 +2279,6 @@ class FilesWindowShell:
 
         self._dir_scroll = Gtk.ScrolledWindow()
         self._dir_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        list_overlay = Gtk.Overlay()
         self._dir_listbox = Gtk.ListBox()
         self._dir_listbox.get_style_context().add_class("files-listbox")
         self._dir_listbox.set_vexpand(True)
@@ -2296,25 +2295,16 @@ class FilesWindowShell:
         self._dir_listbox.connect("button-press-event", self._on_list_bg_button_press)
         self._dir_listbox.connect("motion-notify-event", self._on_list_motion)
         self._dir_listbox.connect("button-release-event", self._on_list_release)
+        self._dir_listbox.connect_after("draw", self._on_list_rubber_draw)
         self._install_file_drop_target(self._dir_listbox, lambda: self._active_dir_uri())
-        list_overlay.add(self._dir_listbox)
-
-        self._list_rubber_area = Gtk.DrawingArea()
-        self._list_rubber_area.set_halign(Gtk.Align.FILL)
-        self._list_rubber_area.set_valign(Gtk.Align.FILL)
-        self._list_rubber_area.connect("draw", self._on_list_rubber_draw)
-        list_overlay.add_overlay(self._list_rubber_area)
-        list_overlay.set_overlay_pass_through(self._list_rubber_area, True)
-
-        self._dir_scroll.add(list_overlay)
+        self._dir_scroll.add(self._dir_listbox)
         dir_container.pack_start(self._dir_scroll, True, True, 0)
         self._content_stack.add_named(dir_container, "directory")
 
-        # Directory page (Icons / Grid view) wrapped in a full-canvas EventBox + Overlay
-        # so empty-space clicks, visible rubber-band selection, context menus, and DnD work everywhere.
+        # Directory page (Icons / Grid view) wrapped in a full-canvas EventBox
+        # Drawing the rubber-band in connect_after("draw") avoids any overlay GdkWindow blocking clicks.
         self._icons_scroll = Gtk.ScrolledWindow()
         self._icons_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        icons_overlay = Gtk.Overlay()
         self._icons_canvas = Gtk.EventBox()
         self._icons_canvas.get_style_context().add_class("files-flowbox")
         self._icons_canvas.set_hexpand(True)
@@ -2328,6 +2318,7 @@ class FilesWindowShell:
         self._icons_canvas.connect("button-press-event", self._on_icons_canvas_button_press)
         self._icons_canvas.connect("motion-notify-event", self._on_icons_motion)
         self._icons_canvas.connect("button-release-event", self._on_icons_release)
+        self._icons_canvas.connect_after("draw", self._on_rubber_band_draw)
         self._install_file_drop_target(self._icons_canvas, lambda: self._active_dir_uri())
 
         self._icons_flowbox = Gtk.FlowBox()
@@ -2356,16 +2347,7 @@ class FilesWindowShell:
         self._icons_scroll.connect("scroll-event", self._on_icons_scroll_event)
         self._install_file_drop_target(self._icons_flowbox, lambda: self._active_dir_uri())
         self._icons_canvas.add(self._icons_flowbox)
-        icons_overlay.add(self._icons_canvas)
-
-        self._rubber_band_area = Gtk.DrawingArea()
-        self._rubber_band_area.set_halign(Gtk.Align.FILL)
-        self._rubber_band_area.set_valign(Gtk.Align.FILL)
-        self._rubber_band_area.connect("draw", self._on_rubber_band_draw)
-        icons_overlay.add_overlay(self._rubber_band_area)
-        icons_overlay.set_overlay_pass_through(self._rubber_band_area, True)
-
-        self._icons_scroll.add(icons_overlay)
+        self._icons_scroll.add(self._icons_canvas)
         self._content_stack.add_named(self._icons_scroll, "icons")
 
         # Loading / Empty / No-Search-Match / Error state page
@@ -4487,7 +4469,7 @@ class FilesWindowShell:
         if event.button == 1:
             self._list_rubber_start = (event.x, event.y)
             self._list_rubber_current = (event.x, event.y)
-            self._list_rubber_area.queue_draw()
+            listbox.queue_draw()
             return True
         if event.button == 3:
             self._show_context_menu(listbox, None, pointer_pos=(event.x, event.y))
@@ -4500,10 +4482,10 @@ class FilesWindowShell:
         if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
             self._list_rubber_start = None
             self._list_rubber_current = None
-            self._list_rubber_area.queue_draw()
+            listbox.queue_draw()
             return False
         self._list_rubber_current = (event.x, event.y)
-        self._list_rubber_area.queue_draw()
+        listbox.queue_draw()
         x1, y1 = self._list_rubber_start
         ry1, ry2 = min(y1, event.y), max(y1, event.y)
         if abs(event.x - x1) < 6 and (ry2 - ry1) < 6:
@@ -4516,11 +4498,11 @@ class FilesWindowShell:
                 listbox.unselect_row(row)
         return True
 
-    def _on_list_release(self, _listbox, _event) -> bool:
+    def _on_list_release(self, listbox, _event) -> bool:
         if self._list_rubber_start is not None:
             self._list_rubber_start = None
             self._list_rubber_current = None
-            self._list_rubber_area.queue_draw()
+            listbox.queue_draw()
         if self._pending_single_select is not None:
             container, is_icons = self._pending_single_select
             self._pending_single_select = None
@@ -4544,7 +4526,7 @@ class FilesWindowShell:
         if event.button == 1:
             self._rubber_band_start = (event.x, event.y)
             self._rubber_band_current = (event.x, event.y)
-            self._rubber_band_area.queue_draw()
+            self._icons_canvas.queue_draw()
             return True
         if event.button == 3:
             self._show_context_menu(canvas, None, pointer_pos=(event.x, event.y))
@@ -4564,7 +4546,7 @@ class FilesWindowShell:
             pt = (float(coords[0]), float(coords[1])) if coords is not None else (event.x, event.y)
             self._rubber_band_start = pt
             self._rubber_band_current = pt
-            self._rubber_band_area.queue_draw()
+            self._icons_canvas.queue_draw()
             return True
         if event.button == 3:
             self._show_context_menu(flowbox, None, pointer_pos=(event.x, event.y))
@@ -4577,7 +4559,7 @@ class FilesWindowShell:
         if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
             self._rubber_band_start = None
             self._rubber_band_current = None
-            self._rubber_band_area.queue_draw()
+            self._icons_canvas.queue_draw()
             return False
         if widget is not self._icons_canvas:
             coords = widget.translate_coordinates(self._icons_canvas, int(event.x), int(event.y))
@@ -4585,7 +4567,7 @@ class FilesWindowShell:
         else:
             cur = (event.x, event.y)
         self._rubber_band_current = cur
-        self._rubber_band_area.queue_draw()
+        self._icons_canvas.queue_draw()
 
         x1, y1 = self._rubber_band_start
         rx1, rx2 = min(x1, cur[0]), max(x1, cur[0])
@@ -4613,7 +4595,7 @@ class FilesWindowShell:
         if self._rubber_band_start is not None:
             self._rubber_band_start = None
             self._rubber_band_current = None
-            self._rubber_band_area.queue_draw()
+            self._icons_canvas.queue_draw()
         if self._pending_single_select is not None:
             container, is_icons = self._pending_single_select
             self._pending_single_select = None
