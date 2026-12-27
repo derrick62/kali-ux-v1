@@ -396,8 +396,9 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     background-color: alpha(@theme_fg_color, 0.05);
 }}
 .files-listbox row:selected {{
-    background-color: alpha(@theme_selected_bg_color, 0.28);
-    border: 1px solid alpha(@theme_selected_bg_color, 0.65);
+    background-image: none;
+    background-color: alpha(@theme_selected_bg_color, 0.30);
+    border: 1px solid @theme_selected_bg_color;
     color: @theme_fg_color;
 }}
 .files-flowbox {{
@@ -410,9 +411,13 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     {transition_rule}
 }}
 .files-flowbox flowboxchild:selected {{
-    background-color: alpha(@theme_selected_bg_color, 0.28);
-    border: 1px solid alpha(@theme_selected_bg_color, 0.65);
+    background-image: none;
+    background-color: alpha(@theme_selected_bg_color, 0.30);
+    border: 1px solid @theme_selected_bg_color;
     color: @theme_fg_color;
+}}
+.files-flowbox flowboxchild:selected .files-icon-tile {{
+    background-color: alpha(@theme_selected_bg_color, 0.16);
 }}
 .files-cmd-btn {{
     padding: 5px {t.space_sm}px;
@@ -1954,7 +1959,10 @@ class FilesWindowShell:
         self._restoring_geometry = True
         self._rubber_band_start: tuple[float, float] | None = None
         self._rubber_band_current: tuple[float, float] | None = None
+        self._list_rubber_start: tuple[float, float] | None = None
+        self._list_rubber_current: tuple[float, float] | None = None
         self._selection_anchor_index: int | None = None
+        self._pending_single_select: tuple[object, bool] | None = None
         self._context_popover = None
         self.controller = controller or FilesShellController(
             model=model,
@@ -2271,16 +2279,34 @@ class FilesWindowShell:
 
         self._dir_scroll = Gtk.ScrolledWindow()
         self._dir_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        list_overlay = Gtk.Overlay()
         self._dir_listbox = Gtk.ListBox()
         self._dir_listbox.get_style_context().add_class("files-listbox")
         self._dir_listbox.set_vexpand(True)
         self._dir_listbox.set_activate_on_single_click(False)
         self._dir_listbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
+        self._dir_listbox.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.BUTTON1_MOTION_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+        )
         self._dir_listbox.connect("row-activated", self._on_dir_row_activated)
         self._dir_listbox.connect("selected-rows-changed", self._on_dir_selection_changed)
         self._dir_listbox.connect("button-press-event", self._on_list_bg_button_press)
+        self._dir_listbox.connect("motion-notify-event", self._on_list_motion)
+        self._dir_listbox.connect("button-release-event", self._on_list_release)
         self._install_file_drop_target(self._dir_listbox, lambda: self._active_dir_uri())
-        self._dir_scroll.add(self._dir_listbox)
+        list_overlay.add(self._dir_listbox)
+
+        self._list_rubber_area = Gtk.DrawingArea()
+        self._list_rubber_area.set_halign(Gtk.Align.FILL)
+        self._list_rubber_area.set_valign(Gtk.Align.FILL)
+        self._list_rubber_area.connect("draw", self._on_list_rubber_draw)
+        list_overlay.add_overlay(self._list_rubber_area)
+        list_overlay.set_overlay_pass_through(self._list_rubber_area, True)
+
+        self._dir_scroll.add(list_overlay)
         dir_container.pack_start(self._dir_scroll, True, True, 0)
         self._content_stack.add_named(dir_container, "directory")
 
@@ -2297,6 +2323,7 @@ class FilesWindowShell:
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.BUTTON1_MOTION_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
         )
         self._icons_canvas.connect("button-press-event", self._on_icons_canvas_button_press)
         self._icons_canvas.connect("motion-notify-event", self._on_icons_motion)
@@ -2315,6 +2342,12 @@ class FilesWindowShell:
         self._icons_flowbox.set_column_spacing(6)
         self._icons_flowbox.set_row_spacing(6)
         self._icons_flowbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
+        self._icons_flowbox.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.BUTTON1_MOTION_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+        )
         self._icons_flowbox.connect("child-activated", self._on_icon_child_activated)
         self._icons_flowbox.connect("selected-children-changed", self._on_icon_selection_changed)
         self._icons_flowbox.connect("button-press-event", self._on_icons_bg_button_press)
@@ -4171,6 +4204,7 @@ class FilesWindowShell:
                 uris = [fi.uri]
             sel.set_uris(uris)
 
+        widget.connect("drag-begin", lambda *_: setattr(self, "_pending_single_select", None))
         widget.connect("drag-data-get", _on_drag_get)
 
     def _install_file_drop_target(self, widget, dest_uri_getter: Callable[[], str | None]) -> None:
@@ -4423,7 +4457,11 @@ class FilesWindowShell:
                 else:
                     self._dir_listbox.unselect_all()
                     self._dir_listbox.select_row(container)
-            # Return False so GTK's drag-source threshold can still begin a drag on motion.
+                self._pending_single_select = None
+            else:
+                # Keep multi-selection intact on press so the user can drag all selected items;
+                # collapse to single item on release if no drag happened.
+                self._pending_single_select = (container, is_icons)
             return False
         if event.button == 2 and item.is_dir:
             self._new_tab(Location.from_uri(item.uri), activate=False)
@@ -4446,10 +4484,53 @@ class FilesWindowShell:
             return False
         listbox.unselect_all()
         self._selection_anchor_index = None
+        if event.button == 1:
+            self._list_rubber_start = (event.x, event.y)
+            self._list_rubber_current = (event.x, event.y)
+            self._list_rubber_area.queue_draw()
+            return True
         if event.button == 3:
             self._show_context_menu(listbox, None, pointer_pos=(event.x, event.y))
             return True
         return False
+
+    def _on_list_motion(self, listbox, event) -> bool:
+        if self._list_rubber_start is None:
+            return False
+        if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
+            self._list_rubber_start = None
+            self._list_rubber_current = None
+            self._list_rubber_area.queue_draw()
+            return False
+        self._list_rubber_current = (event.x, event.y)
+        self._list_rubber_area.queue_draw()
+        x1, y1 = self._list_rubber_start
+        ry1, ry2 = min(y1, event.y), max(y1, event.y)
+        if abs(event.x - x1) < 6 and (ry2 - ry1) < 6:
+            return False
+        for row in listbox.get_children():
+            alloc = row.get_allocation()
+            if alloc.y < ry2 and (alloc.y + alloc.height) > ry1:
+                listbox.select_row(row)
+            else:
+                listbox.unselect_row(row)
+        return True
+
+    def _on_list_release(self, _listbox, _event) -> bool:
+        if self._list_rubber_start is not None:
+            self._list_rubber_start = None
+            self._list_rubber_current = None
+            self._list_rubber_area.queue_draw()
+        if self._pending_single_select is not None:
+            container, is_icons = self._pending_single_select
+            self._pending_single_select = None
+            if not is_icons:
+                self._dir_listbox.unselect_all()
+                self._dir_listbox.select_row(container)
+        return False
+
+    def _on_list_rubber_draw(self, area, cr) -> bool:
+        return self._draw_rubber_rect(area, cr, self._list_rubber_start, self._list_rubber_current)
 
     def _on_icons_canvas_button_press(self, canvas, event) -> bool:
         # Ignore clicks that originated on an icon tile inside _icons_flowbox.
@@ -4533,22 +4614,36 @@ class FilesWindowShell:
             self._rubber_band_start = None
             self._rubber_band_current = None
             self._rubber_band_area.queue_draw()
+        if self._pending_single_select is not None:
+            container, is_icons = self._pending_single_select
+            self._pending_single_select = None
+            if is_icons:
+                self._icons_flowbox.unselect_all()
+                self._icons_flowbox.select_child(container)
         return False
 
-    def _on_rubber_band_draw(self, _area, cr) -> bool:
-        if self._rubber_band_start is None or self._rubber_band_current is None:
+    def _on_rubber_band_draw(self, area, cr) -> bool:
+        return self._draw_rubber_rect(area, cr, self._rubber_band_start, self._rubber_band_current)
+
+    def _draw_rubber_rect(self, area, cr, start, current) -> bool:
+        if start is None or current is None:
             return False
-        x1, y1 = self._rubber_band_start
-        x2, y2 = self._rubber_band_current
+        x1, y1 = start
+        x2, y2 = current
         rx, ry = min(x1, x2), min(y1, y2)
         rw, rh = abs(x2 - x1), abs(y2 - y1)
         if rw < 6 and rh < 6:
             return False
-        cr.set_source_rgba(0.24, 0.56, 0.96, 0.18)
+        ok, rgba = area.get_style_context().lookup_color("theme_selected_bg_color")
+        if ok:
+            r, g, b = rgba.red, rgba.green, rgba.blue
+        else:
+            r, g, b = 0.24, 0.56, 0.96
+        cr.set_source_rgba(r, g, b, 0.20)
         cr.rectangle(rx, ry, rw, rh)
         cr.fill_preserve()
-        cr.set_source_rgba(0.24, 0.56, 0.96, 0.75)
-        cr.set_line_width(1.2)
+        cr.set_source_rgba(r, g, b, 0.80)
+        cr.set_line_width(1.25)
         cr.stroke()
         return False
 

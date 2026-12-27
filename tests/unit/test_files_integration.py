@@ -94,6 +94,8 @@ def test_super_e_shortcut_opt_in_restore_and_clear() -> None:
     assert ok is True
     assert recorded == "exo-open --launch FileManager"
     assert get_super_e_binding(fake_runner) == SUPER_E_COMMAND
+    assert "kali-ux-files.desktop" in SUPER_E_COMMAND
+    assert "exec thunar" in SUPER_E_COMMAND
     assert is_super_e_bound_to_files(fake_runner) is True
 
     # Restores previous command when one was recorded.

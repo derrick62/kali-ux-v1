@@ -21,7 +21,12 @@ FILES_DESKTOP_ID = "kali-ux-files.desktop"
 DIRECTORY_MIME = "inode/directory"
 SUPER_E_CHANNEL = "xfce4-keyboard-shortcuts"
 SUPER_E_PROPERTY = "/commands/custom/<Super>e"
-SUPER_E_COMMAND = "kali-ux files"
+SUPER_E_LEGACY_COMMAND = "kali-ux files"
+SUPER_E_COMMAND = (
+    "sh -c 'if command -v kali-ux >/dev/null 2>&1 "
+    '&& [ "$(xdg-mime query default inode/directory 2>/dev/null)" = "kali-ux-files.desktop" ]; '
+    "then exec kali-ux files; else exec thunar; fi'"
+)
 
 CommandRunner = Callable[[list[str]], CommandResult]
 
@@ -91,9 +96,12 @@ def get_super_e_binding(runner: CommandRunner = _default_runner) -> str | None:
 
 
 def is_super_e_bound_to_files(runner: CommandRunner = _default_runner) -> bool:
-    """Return True if Super+E is currently bound to kali-ux files."""
+    """Return True if Super+E is currently bound to Kali UX Files (or its resilient launcher)."""
     current = get_super_e_binding(runner)
-    return bool(current and current.strip() == SUPER_E_COMMAND)
+    if not current:
+        return False
+    stripped = current.strip()
+    return stripped in (SUPER_E_COMMAND, SUPER_E_LEGACY_COMMAND) or "kali-ux files" in stripped
 
 
 def set_super_e_shortcut(
@@ -107,7 +115,7 @@ def set_super_e_shortcut(
     if enable:
         recorded = (
             current
-            if current and current.strip() != SUPER_E_COMMAND
+            if current and not is_super_e_bound_to_files(lambda _a: CommandResult(True, 0, current))
             else previous_command
         )
         res = runner(
@@ -126,9 +134,13 @@ def set_super_e_shortcut(
         )
         if not _cmd_ok(res):
             return False, res.stderr.strip() or "Failed to bind Super+E via xfconf-query.", recorded
-        return True, "Bound Super+E to Kali UX Files.", recorded
+        return (
+            True,
+            "Bound Super+E (opens Kali UX Files when set as default, otherwise Thunar).",
+            recorded,
+        )
 
-    if previous_command and previous_command.strip() != SUPER_E_COMMAND:
+    if previous_command and "kali-ux files" not in previous_command:
         res = runner(
             [
                 "xfconf-query",
