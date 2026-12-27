@@ -1,3 +1,16 @@
+kali-ux (0.3.0~b2-1) unstable; urgency=medium
+
+  * Added Kali UX Files (Windows 11-inspired GTK3/GIO file explorer) with
+    multi-tab browsing, breadcrumbs, Ctrl+L path entry, live folder search,
+    async GIO directory enumeration and file operations, desktop clipboard
+    interop (x-special/gnome-copied-files), file drag-and-drop, Quick Access
+    GTK bookmark pinning, Details pane with thumbnails and text snippets,
+    tab session persistence, Ctrl+Z undo, and native file-manager fallback.
+  * Added non-invasive desktop entry (kali-ux-files.desktop) and multi-URI
+    startup support (kali-ux files %U).
+
+ -- Derick <derick62@users.noreply.github.com>  Sun, 27 Dec 2026 19:20:00 +0200
+
 kali-ux (0.3.0~b1-1) unstable; urgency=medium
 
   * Refocused suite on SwipeSwitch, Task View, Window Peek, and Snap Assist.

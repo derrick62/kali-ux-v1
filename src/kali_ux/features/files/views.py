@@ -8,9 +8,10 @@ watching, and desktop default-app file opening.
 
 from __future__ import annotations
 
+import json
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from kali_ux.features.files.gio_backend import (
     GioHomeDataProvider,
     OpenFileResult,
     describe_mime_type,
+    eject_volume_async,
     enumerate_directory_async,
     open_file_uri,
     run_operation_async,
@@ -35,6 +37,10 @@ from kali_ux.features.files.home import (
     HomeDataProvider,
     HomeSnapshot,
     PinnedLocation,
+    load_gtk_bookmarks,
+    pin_location,
+    save_gtk_bookmarks,
+    unpin_location,
 )
 from kali_ux.features.files.metadata import (
     GioMetadataProvider,
@@ -62,14 +68,52 @@ from kali_ux.features.files.operations import (
     OperationProgress,
     OperationResult,
     OperationStatus,
+    UndoRecord,
     compute_action_availability,
+    decode_gnome_copied_files,
+    decode_uri_list,
+    encode_gnome_copied_files,
+    encode_uri_list,
+    resolve_drop_transfer,
 )
 
-DEFAULT_FILES_WIDTH = 980
-DEFAULT_FILES_HEIGHT = 640
-MIN_FILES_WIDTH = 680
-MIN_FILES_HEIGHT = 440
+DEFAULT_FILES_WIDTH = 1020
+DEFAULT_FILES_HEIGHT = 660
+MIN_FILES_WIDTH = 720
+MIN_FILES_HEIGHT = 460
 TAB_DRAG_MIME = "application/x-kali-ux-files-tab"
+URI_LIST_MIME = "text/uri-list"
+GNOME_COPIED_FILES_MIME = "x-special/gnome-copied-files"
+
+
+def files_session_path() -> Path:
+    """Return XDG state path for persisting open tabs between sessions."""
+    state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+    return state_home / "kali-ux" / "files-session.json"
+
+
+def save_files_session(model: FilesWindowModel, path: Path | None = None) -> None:
+    """Persist open tabs and UI preferences to XDG state (best-effort)."""
+    target = path or files_session_path()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(model.to_session_dict(), indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_files_session(path: Path | None = None) -> FilesWindowModel:
+    """Load saved tab session from XDG state, falling back cleanly to a fresh Home window."""
+    target = path or files_session_path()
+    if not target.is_file():
+        return FilesWindowModel()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return FilesWindowModel.from_session_dict(raw)
+    except (OSError, ValueError):
+        pass
+    return FilesWindowModel()
 
 
 def _load_files_gtk3():
@@ -307,7 +351,19 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     font-weight: 600;
 }}
 .files-row {{
-    padding: 6px {t.space_sm}px;
+    padding: 7px {t.space_sm}px;
+    border-radius: {t.radius_sm}px;
+    margin: 1px {t.space_xs}px;
+}}
+.files-text-preview {{
+    font-family: monospace;
+    font-size: {t.font_caption_pt}pt;
+    padding: {t.space_sm}px;
+    border-radius: {t.radius_sm}px;
+    background-color: alpha(@theme_base_color, 0.78);
+    border: 1px solid alpha(@theme_fg_color, 0.12);
+}}
+.files-search-entry {{
     border-radius: {t.radius_sm}px;
 }}
 .files-icon-tile {{
@@ -342,8 +398,71 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     )
 
 
+class GtkDesktopClipboardBridge:
+    """Bridges Kali UX Files clipboard with GTK/X11 (x-special/gnome-copied-files + text/uri-list)."""
+
+    def __init__(self, Gdk, Gtk) -> None:
+        self._Gdk = Gdk
+        self._Gtk = Gtk
+        self._gnome_atom = Gdk.Atom.intern(GNOME_COPIED_FILES_MIME, False)
+        self._uri_atom = Gdk.Atom.intern(URI_LIST_MIME, False)
+        self._text_atom = Gdk.Atom.intern("UTF8_STRING", False)
+        self._payload_gnome = ""
+        self._payload_uris = ""
+        self._payload_text = ""
+
+    def publish(self, mode: ClipboardMode, uris: Sequence[str]) -> None:
+        Gtk, Gdk = self._Gtk, self._Gdk
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        self._payload_gnome = encode_gnome_copied_files(mode, uris)
+        self._payload_uris = encode_uri_list(uris)
+        self._payload_text = "\n".join(Location.from_uri(u).posix_path or u for u in uris)
+
+        targets = [
+            Gtk.TargetEntry.new(GNOME_COPIED_FILES_MIME, 0, 1),
+            Gtk.TargetEntry.new(URI_LIST_MIME, 0, 2),
+            Gtk.TargetEntry.new("UTF8_STRING", 0, 3),
+        ]
+
+        def _get_func(_cb, sel, info, _data=None) -> None:
+            if info == 1:
+                sel.set(self._gnome_atom, 8, self._payload_gnome.encode("utf-8"))
+            elif info == 2:
+                sel.set(self._uri_atom, 8, self._payload_uris.encode("utf-8"))
+            else:
+                sel.set_text(self._payload_text, -1)
+
+        def _clear_func(_cb, _data=None) -> None:
+            pass
+
+        cb.set_with_data(targets, _get_func, _clear_func)
+        cb.store()
+
+    def read(self) -> tuple[ClipboardMode, tuple[str, ...]] | None:
+        Gtk, Gdk = self._Gtk, self._Gdk
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        try:
+            raw_gnome = cb.wait_for_contents(self._gnome_atom)
+            if raw_gnome is not None:
+                data = raw_gnome.get_data()
+                if data:
+                    parsed = decode_gnome_copied_files(bytes(data).decode("utf-8", errors="replace"))
+                    if parsed is not None:
+                        return parsed
+            raw_uris = cb.wait_for_contents(self._uri_atom)
+            if raw_uris is not None:
+                data = raw_uris.get_data()
+                if data:
+                    uris = decode_uri_list(bytes(data).decode("utf-8", errors="replace"))
+                    if uris:
+                        return ClipboardMode.COPY, uris
+        except Exception:
+            return None
+        return None
+
+
 class FilesShellController:
-    """Toolkit-free controller driving navigation, async loads, and file actions."""
+    """Toolkit-free controller driving navigation, async loads, search, DnD, undo, and file actions."""
 
     def __init__(
         self,
@@ -358,6 +477,8 @@ class FilesShellController:
         fallback_target: FallbackTarget | None = None,
         fallback_launcher: Callable[[str, FallbackTarget | None], tuple[bool, str | None]]
         | None = None,
+        clipboard_bridge=None,
+        bookmarks_path: Path | None = None,
         on_state_changed: Callable[[], None] | None = None,
     ) -> None:
         self.model = model or FilesWindowModel()
@@ -373,15 +494,107 @@ class FilesShellController:
             fallback_target if fallback_target is not None else discover_native_fallback()
         )
         self._fallback_launcher = fallback_launcher or launch_native_fallback
+        self._clipboard_bridge = clipboard_bridge
+        self._bookmarks_path = bookmarks_path
         self._on_state_changed = on_state_changed
         self._active_cancellable = None
         self._active_op_cancellable = None
         self._load_seq = 0
         self.clipboard = FileClipboard()
+        self.undo_stack: list[UndoRecord] = []
         self.active_progress: OperationProgress | None = None
         self.transient_error: str | None = None
         self.home_snapshot: HomeSnapshot = self.home_provider.load_snapshot()
         self.refresh_active_tab()
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self.undo_stack) and self.active_progress is None
+
+    def set_search_query(self, query: str) -> None:
+        """Apply folder-scoped live search filter to the active tab."""
+        tab = self.model.active_tab
+        if tab is None:
+            return
+        if tab.search_query == query:
+            return
+        tab.set_search_query(query)
+        self._notify()
+
+    def clear_search(self) -> None:
+        self.set_search_query("")
+
+    def is_user_pinned(self, uri: str) -> bool:
+        return any(b.uri == uri for b in load_gtk_bookmarks(self._bookmarks_path))
+
+    def pin_folder(self, location: Location, *, label: str | None = None) -> bool:
+        """Pin a folder to Quick Access (persisted in ~/.config/gtk-3.0/bookmarks)."""
+        if location.is_virtual:
+            return False
+        current = load_gtk_bookmarks(self._bookmarks_path)
+        updated = pin_location(current, location, label=label)
+        if len(updated) == len(current):
+            return False
+        save_gtk_bookmarks(updated, self._bookmarks_path)
+        self.home_snapshot = self.home_provider.load_snapshot()
+        self._notify()
+        return True
+
+    def unpin_folder(self, uri: str) -> bool:
+        """Remove a user-pinned folder from Quick Access."""
+        current = load_gtk_bookmarks(self._bookmarks_path)
+        updated = unpin_location(current, uri)
+        if len(updated) == len(current):
+            return False
+        save_gtk_bookmarks(updated, self._bookmarks_path)
+        self.home_snapshot = self.home_provider.load_snapshot()
+        self._notify()
+        return True
+
+    def reopen_closed_tab(self) -> bool:
+        if self.model.reopen_closed_tab() is None:
+            return False
+        self.transient_error = None
+        self.refresh_active_tab()
+        return True
+
+    def duplicate_tab(self, tab_id: str | None = None) -> bool:
+        if self.model.duplicate_tab(tab_id) is None:
+            return False
+        self.transient_error = None
+        self.refresh_active_tab()
+        return True
+
+    def close_other_tabs(self, keep_tab_id: str | None = None) -> int:
+        closed = self.model.close_other_tabs(keep_tab_id)
+        if closed > 0:
+            self.refresh_active_tab()
+        return closed
+
+    def eject_volume(self, uri: str) -> None:
+        """Safely eject/unmount a removable volume and refresh sidebar/Home."""
+        def _done(ok: bool, err: str | None) -> None:
+            if not ok:
+                self.transient_error = err or "Could not eject volume."
+            else:
+                self.transient_error = None
+                tab = self.model.active_tab
+                if tab is not None and tab.location.uri.startswith(uri):
+                    tab.navigate(Location.home())
+            self.home_snapshot = self.home_provider.load_snapshot()
+            self._notify()
+
+        eject_volume_async(uri, on_complete=_done)
+
+    def _effective_clipboard(self) -> FileClipboard:
+        """Return clipboard populated from desktop bridge (if available) or window-local clipboard."""
+        if self._clipboard_bridge is not None:
+            external = self._clipboard_bridge.read()
+            if external is not None:
+                mode, uris = external
+                merged = FileClipboard(mode=mode, uris=uris)
+                return merged
+        return self.clipboard
 
     def set_view_mode(self, mode: ViewMode) -> None:
         """Switch the active tab between Detailed List and Icons Grid."""
@@ -438,7 +651,7 @@ class FilesShellController:
         """Compute which file actions are currently enabled."""
         return compute_action_availability(
             self.model.active_tab,
-            self.clipboard,
+            self._effective_clipboard(),
             busy=(self.active_progress is not None),
         )
 
@@ -514,7 +727,18 @@ class FilesShellController:
                 status=OperationStatus.FAILED,
                 error_message="Select a single item to rename.",
             )
-        result = self.ops_backend.rename(tab.selection[0], new_name)
+        old_uri = tab.selection[0]
+        old_name = Location.from_uri(old_uri).label
+        result = self.ops_backend.rename(old_uri, new_name)
+        if result.status == OperationStatus.COMPLETED and result.affected_uris:
+            self.undo_stack.append(
+                UndoRecord(
+                    kind="rename",
+                    description=f"Rename '{old_name}'",
+                    source_uri=result.affected_uris[0],
+                    target_value=old_name,
+                )
+            )
         self._handle_operation_result(result)
         return result
 
@@ -535,6 +759,7 @@ class FilesShellController:
                 on_done(res)
             return
         target_uri = tab.selection[0]
+        old_name = Location.from_uri(target_uri).label
         self.active_progress = OperationProgress(
             operation="rename",
             current_index=1,
@@ -553,6 +778,15 @@ class FilesShellController:
         def _on_complete(result: OperationResult) -> None:
             self.active_progress = None
             self._active_op_cancellable = None
+            if result.status == OperationStatus.COMPLETED and result.affected_uris:
+                self.undo_stack.append(
+                    UndoRecord(
+                        kind="rename",
+                        description=f"Rename '{old_name}'",
+                        source_uri=result.affected_uris[0],
+                        target_value=old_name,
+                    )
+                )
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
@@ -567,6 +801,8 @@ class FilesShellController:
         if tab is None or not self.action_availability().can_copy:
             return False
         self.clipboard.set_copy(tab.selection)
+        if self._clipboard_bridge is not None:
+            self._clipboard_bridge.publish(ClipboardMode.COPY, self.clipboard.uris)
         self.transient_error = None
         self._notify()
         return True
@@ -576,6 +812,8 @@ class FilesShellController:
         if tab is None or not self.action_availability().can_cut:
             return False
         self.clipboard.set_cut(tab.selection)
+        if self._clipboard_bridge is not None:
+            self._clipboard_bridge.publish(ClipboardMode.CUT, self.clipboard.uris)
         self.transient_error = None
         self._notify()
         return True
@@ -583,19 +821,30 @@ class FilesShellController:
     def paste(self, *, conflict: ConflictPolicy = ConflictPolicy.ASK) -> OperationResult:
         """Synchronous paste helper (used in headless tests; GTK UI uses paste_async)."""
         tab = self.model.active_tab
-        if tab is None or not self.action_availability().can_paste:
+        effective = self._effective_clipboard()
+        if tab is None or not compute_action_availability(tab, effective, busy=(self.active_progress is not None)).can_paste:
             return OperationResult(
                 status=OperationStatus.FAILED,
                 error_message="Nothing to paste into this location.",
             )
-        uris = list(self.clipboard.uris)
-        is_cut = self.clipboard.mode == ClipboardMode.CUT
+        uris = list(effective.uris)
+        is_cut = effective.mode == ClipboardMode.CUT
         if is_cut:
+            orig_parents = [Location.from_uri(u).parent() for u in uris]
             result = self.ops_backend.move(uris, tab.location.uri, conflict=conflict)
+            if result.status == OperationStatus.COMPLETED:
+                self.clipboard.clear()
+                pairs = tuple(
+                    (new_u, p.uri)
+                    for new_u, p in zip(result.affected_uris, orig_parents)
+                    if p is not None
+                )
+                if pairs:
+                    self.undo_stack.append(
+                        UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
+                    )
         else:
             result = self.ops_backend.copy(uris, tab.location.uri, conflict=conflict)
-        if is_cut and result.status == OperationStatus.COMPLETED:
-            self.clipboard.clear()
         self._handle_operation_result(result)
         return result
 
@@ -606,7 +855,8 @@ class FilesShellController:
         on_done: Callable[[OperationResult], None] | None = None,
     ) -> None:
         tab = self.model.active_tab
-        if tab is None or not self.action_availability().can_paste:
+        effective = self._effective_clipboard()
+        if tab is None or not compute_action_availability(tab, effective, busy=(self.active_progress is not None)).can_paste:
             res = OperationResult(
                 status=OperationStatus.FAILED,
                 error_message="Nothing to paste into this location.",
@@ -614,10 +864,83 @@ class FilesShellController:
             if on_done is not None:
                 on_done(res)
             return
-        uris = list(self.clipboard.uris)
-        dest_uri = tab.location.uri
-        is_cut = self.clipboard.mode == ClipboardMode.CUT
-        op_name = "move" if is_cut else "copy"
+        self._transfer_uris_async(
+            list(effective.uris),
+            tab.location.uri,
+            is_move=(effective.mode == ClipboardMode.CUT),
+            conflict=conflict,
+            clear_clipboard_on_move=True,
+            on_done=on_done,
+        )
+
+    def drop_uris_into_sync(
+        self,
+        drag_uris: Sequence[str],
+        dest_dir_uri: str,
+        *,
+        copy_requested: bool = False,
+        conflict: ConflictPolicy = ConflictPolicy.ASK,
+    ) -> OperationResult:
+        """Synchronous drag-and-drop transfer helper for headless tests."""
+        resolved = resolve_drop_transfer(drag_uris, dest_dir_uri, copy_requested=copy_requested)
+        if resolved is None:
+            return OperationResult(status=OperationStatus.COMPLETED)
+        mode, uris = resolved
+        if mode == ClipboardMode.CUT:
+            orig_parents = [Location.from_uri(u).parent() for u in uris]
+            result = self.ops_backend.move(list(uris), dest_dir_uri, conflict=conflict)
+            if result.status == OperationStatus.COMPLETED:
+                pairs = tuple(
+                    (new_u, p.uri)
+                    for new_u, p in zip(result.affected_uris, orig_parents)
+                    if p is not None
+                )
+                if pairs:
+                    self.undo_stack.append(
+                        UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
+                    )
+        else:
+            result = self.ops_backend.copy(list(uris), dest_dir_uri, conflict=conflict)
+        self._handle_operation_result(result)
+        return result
+
+    def drop_uris_into_async(
+        self,
+        drag_uris: Sequence[str],
+        dest_dir_uri: str,
+        *,
+        copy_requested: bool = False,
+        conflict: ConflictPolicy = ConflictPolicy.ASK,
+        on_done: Callable[[OperationResult], None] | None = None,
+    ) -> None:
+        """Execute a file drag-and-drop transfer asynchronously."""
+        resolved = resolve_drop_transfer(drag_uris, dest_dir_uri, copy_requested=copy_requested)
+        if resolved is None:
+            if on_done is not None:
+                on_done(OperationResult(status=OperationStatus.COMPLETED))
+            return
+        mode, uris = resolved
+        self._transfer_uris_async(
+            list(uris),
+            dest_dir_uri,
+            is_move=(mode == ClipboardMode.CUT),
+            conflict=conflict,
+            clear_clipboard_on_move=False,
+            on_done=on_done,
+        )
+
+    def _transfer_uris_async(
+        self,
+        uris: list[str],
+        dest_uri: str,
+        *,
+        is_move: bool,
+        conflict: ConflictPolicy,
+        clear_clipboard_on_move: bool,
+        on_done: Callable[[OperationResult], None] | None = None,
+    ) -> None:
+        op_name = "move" if is_move else "copy"
+        orig_parents = [Location.from_uri(u).parent() for u in uris] if is_move else []
         self.active_progress = OperationProgress(
             operation=op_name,
             current_index=0,
@@ -630,7 +953,7 @@ class FilesShellController:
         def _worker(cancellable, progress_cb):
             backend = self.ops_backend
             if isinstance(backend, GioFileOperationsBackend):
-                if is_cut:
+                if is_move:
                     return backend.move(
                         uris,
                         dest_uri,
@@ -647,7 +970,7 @@ class FilesShellController:
                 )
             return (
                 backend.move(uris, dest_uri, conflict=conflict)
-                if is_cut
+                if is_move
                 else backend.copy(uris, dest_uri, conflict=conflict)
             )
 
@@ -658,8 +981,18 @@ class FilesShellController:
         def _on_complete(result: OperationResult) -> None:
             self.active_progress = None
             self._active_op_cancellable = None
-            if is_cut and result.status == OperationStatus.COMPLETED:
-                self.clipboard.clear()
+            if is_move and result.status == OperationStatus.COMPLETED:
+                if clear_clipboard_on_move:
+                    self.clipboard.clear()
+                pairs = tuple(
+                    (new_u, p.uri)
+                    for new_u, p in zip(result.affected_uris, orig_parents)
+                    if p is not None
+                )
+                if pairs:
+                    self.undo_stack.append(
+                        UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
+                    )
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
@@ -669,6 +1002,78 @@ class FilesShellController:
             on_progress=_on_progress,
             on_complete=_on_complete,
         )
+
+    def undo_last(self) -> OperationResult:
+        """Synchronous undo helper for the most recent reversible rename/move."""
+        if not self.undo_stack:
+            return OperationResult(status=OperationStatus.FAILED, error_message="Nothing to undo.")
+        record = self.undo_stack.pop()
+        result = self._execute_undo_record(record)
+        self._handle_operation_result(result)
+        return result
+
+    def undo_last_async(self, *, on_done: Callable[[OperationResult], None] | None = None) -> None:
+        """Undo the most recent rename or move asynchronously."""
+        if not self.undo_stack or self.active_progress is not None:
+            res = OperationResult(status=OperationStatus.FAILED, error_message="Nothing to undo.")
+            if on_done is not None:
+                on_done(res)
+            return
+        record = self.undo_stack.pop()
+        self.active_progress = OperationProgress(
+            operation="undo",
+            current_index=1,
+            total_items=1,
+            current_name=record.description,
+        )
+        self.transient_error = None
+        self._notify()
+
+        def _worker(cancellable, _progress_cb):
+            return self._execute_undo_record(record, cancellable=cancellable)
+
+        def _on_complete(result: OperationResult) -> None:
+            self.active_progress = None
+            self._active_op_cancellable = None
+            self._handle_operation_result(result)
+            if on_done is not None:
+                on_done(result)
+
+        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+
+    def _execute_undo_record(self, record: UndoRecord, *, cancellable=None) -> OperationResult:
+        backend = self.ops_backend
+        if record.kind == "rename" and record.source_uri and record.target_value:
+            if isinstance(backend, GioFileOperationsBackend):
+                return backend.rename(record.source_uri, record.target_value, cancellable=cancellable)
+            return backend.rename(record.source_uri, record.target_value)
+        if record.kind == "move" and record.moved_pairs:
+            affected: list[str] = []
+            errors: list[str] = []
+            for current_uri, orig_parent_uri in record.moved_pairs:
+                res = (
+                    backend.move(
+                        [current_uri],
+                        orig_parent_uri,
+                        conflict=ConflictPolicy.KEEP_BOTH,
+                        cancellable=cancellable,
+                    )
+                    if isinstance(backend, GioFileOperationsBackend)
+                    else backend.move([current_uri], orig_parent_uri, conflict=ConflictPolicy.KEEP_BOTH)
+                )
+                affected.extend(res.affected_uris)
+                if res.status != OperationStatus.COMPLETED and res.error_message:
+                    errors.append(res.error_message)
+            if errors and affected:
+                return OperationResult(
+                    status=OperationStatus.PARTIAL,
+                    affected_uris=tuple(affected),
+                    error_message="; ".join(errors),
+                )
+            if errors:
+                return OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors))
+            return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+        return OperationResult(status=OperationStatus.FAILED, error_message="Unsupported undo record.")
 
     def trash_selected(self) -> OperationResult:
         """Synchronous trash helper (used in headless tests; GTK UI uses trash_selected_async)."""
@@ -964,6 +1369,9 @@ class FilesWindowShell:
         """Construct and wire the GTK3 window without starting the main loop."""
         Gdk, GLib, Gtk, Pango = self._gtk_stack or _load_files_gtk3()
         self._Gdk, self._GLib, self._Gtk, self._Pango = Gdk, GLib, Gtk, Pango
+        if self.controller._clipboard_bridge is None:
+            self.controller._clipboard_bridge = GtkDesktopClipboardBridge(Gdk, Gtk)
+        self._syncing_search = False
 
         win = Gtk.Window(title="Kali UX Files")
         win.set_default_size(DEFAULT_FILES_WIDTH, DEFAULT_FILES_HEIGHT)
@@ -1043,6 +1451,15 @@ class FilesWindowShell:
         edit_path_btn.set_relief(Gtk.ReliefStyle.NONE)
         edit_path_btn.connect("clicked", lambda *_: self._begin_address_edit())
         address_frame.pack_end(edit_path_btn, False, False, 0)
+
+        # Folder-scoped live search box (Ctrl+F)
+        self._search_entry = Gtk.SearchEntry()
+        self._search_entry.get_style_context().add_class("files-search-entry")
+        self._search_entry.set_placeholder_text("Search folder (Ctrl+F)")
+        self._search_entry.set_width_chars(20)
+        self._search_entry.connect("search-changed", self._on_search_changed)
+        self._search_entry.connect("key-press-event", self._on_search_key_press)
+        nav_bar.pack_end(self._search_entry, False, False, 0)
 
         # Inline error banner (address errors or file-open/operation errors)
         self._error_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1194,13 +1611,14 @@ class FilesWindowShell:
         home_scroll.add(self._home_box)
         self._content_stack.add_named(home_scroll, "home")
 
-        # Directory page (Detailed List view)
+        # Directory page (Detailed List view) — also drop target for external/internal files
         dir_scroll = Gtk.ScrolledWindow()
         dir_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self._dir_listbox = Gtk.ListBox()
         self._dir_listbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
         self._dir_listbox.connect("row-activated", self._on_dir_row_activated)
         self._dir_listbox.connect("selected-rows-changed", self._on_dir_selection_changed)
+        self._install_file_drop_target(self._dir_listbox, lambda: self._active_dir_uri())
         dir_scroll.add(self._dir_listbox)
         self._content_stack.add_named(dir_scroll, "directory")
 
@@ -1214,10 +1632,11 @@ class FilesWindowShell:
         self._icons_flowbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
         self._icons_flowbox.connect("child-activated", self._on_icon_child_activated)
         self._icons_flowbox.connect("selected-children-changed", self._on_icon_selection_changed)
+        self._install_file_drop_target(self._icons_flowbox, lambda: self._active_dir_uri())
         icons_scroll.add(self._icons_flowbox)
         self._content_stack.add_named(icons_scroll, "icons")
 
-        # Loading / Empty / Error state page
+        # Loading / Empty / No-Search-Match / Error state page
         self._state_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._state_box.set_valign(Gtk.Align.CENTER)
         self._state_box.set_halign(Gtk.Align.CENTER)
@@ -1225,8 +1644,11 @@ class FilesWindowShell:
         self._state_title.get_style_context().add_class("kali-ux-title")
         self._state_detail = Gtk.Label()
         self._state_detail.get_style_context().add_class("kali-ux-muted")
+        self._state_clear_search_btn = Gtk.Button(label="Clear Search")
+        self._state_clear_search_btn.connect("clicked", lambda *_: self._clear_search_and_focus())
         self._state_box.pack_start(self._state_title, False, False, 0)
         self._state_box.pack_start(self._state_detail, False, False, 0)
+        self._state_box.pack_start(self._state_clear_search_btn, False, False, 4)
         self._content_stack.add_named(self._state_box, "state")
 
         # 4. Status bar
@@ -1303,6 +1725,8 @@ class FilesWindowShell:
         self.controller.cancel_pending_load()
         self.controller.cancel_active_operation()
         self._stop_directory_monitor()
+        if self.model.tabs:
+            save_files_session(self.model)
 
     def _install_css(self) -> None:
         Gdk, Gtk = self._Gdk, self._Gtk
@@ -1371,6 +1795,33 @@ class FilesWindowShell:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_border_width(8)
 
+        undo_btn = Gtk.Button(label="Undo Last Action (Ctrl+Z)")
+        undo_btn.set_relief(Gtk.ReliefStyle.NONE)
+        undo_btn.get_style_context().add_class("files-sidebar-btn")
+        undo_btn.connect(
+            "clicked",
+            lambda _w, p=pop: (p.popdown(), self.controller.undo_last_async()),
+        )
+        box.pack_start(undo_btn, False, False, 0)
+
+        reopen_btn = Gtk.Button(label="Reopen Closed Tab (Ctrl+Shift+T)")
+        reopen_btn.set_relief(Gtk.ReliefStyle.NONE)
+        reopen_btn.get_style_context().add_class("files-sidebar-btn")
+        reopen_btn.connect(
+            "clicked",
+            lambda _w, p=pop: (p.popdown(), self.controller.reopen_closed_tab()),
+        )
+        box.pack_start(reopen_btn, False, False, 0)
+
+        pin_btn = Gtk.Button(label="Pin / Unpin Current Folder")
+        pin_btn.set_relief(Gtk.ReliefStyle.NONE)
+        pin_btn.get_style_context().add_class("files-sidebar-btn")
+        pin_btn.connect(
+            "clicked",
+            lambda _w, p=pop: (p.popdown(), self._toggle_pin_active_folder()),
+        )
+        box.pack_start(pin_btn, False, False, 0)
+
         hidden_btn = Gtk.Button(label="Toggle Hidden Files (Ctrl+H)")
         hidden_btn.set_relief(Gtk.ReliefStyle.NONE)
         hidden_btn.get_style_context().add_class("files-sidebar-btn")
@@ -1436,6 +1887,7 @@ class FilesWindowShell:
             self._tab_strip.remove(child)
 
         target_entry = Gtk.TargetEntry.new(TAB_DRAG_MIME, Gtk.TargetFlags.SAME_APP, 0)
+        uri_target = Gtk.TargetEntry.new(URI_LIST_MIME, 0, 1)
 
         for index, tab in enumerate(self.model.tabs):
             pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1459,7 +1911,7 @@ class FilesWindowShell:
             tab_btn.connect("clicked", lambda _w, tid=tab.tab_id: self._activate_tab(tid))
             tab_btn.connect(
                 "button-press-event",
-                lambda _w, ev, tid=tab.tab_id: self._on_tab_button_press(ev, tid),
+                lambda w, ev, tid=tab.tab_id: self._on_tab_button_press(ev, tid, w),
             )
 
             tab_btn.drag_source_set(
@@ -1469,11 +1921,15 @@ class FilesWindowShell:
                 "drag-data-get",
                 lambda _w, _ctx, sel, _info, _time, tid=tab.tab_id: sel.set_text(tid, -1),
             )
-            pill.drag_dest_set(Gtk.DestDefaults.ALL, [target_entry], Gdk.DragAction.MOVE)
+            pill.drag_dest_set(
+                Gtk.DestDefaults.ALL,
+                [target_entry, uri_target],
+                Gdk.DragAction.MOVE | Gdk.DragAction.COPY,
+            )
             pill.connect(
                 "drag-data-received",
-                lambda _w, _ctx, _x, _y, sel, _info, _time, dst_id=tab.tab_id: self._on_tab_drop(
-                    sel, dst_id
+                lambda _w, ctx, _x, _y, sel, info, _time, dst_id=tab.tab_id, dst_uri=tab.location.uri: self._on_tab_pill_drop(
+                    ctx, sel, info, dst_id, dst_uri
                 ),
             )
 
@@ -1518,8 +1974,23 @@ class FilesWindowShell:
                 "clicked",
                 lambda _w, uri=seg.uri: self._navigate_to(Location.from_uri(uri)),
             )
+            if seg.uri != HOME_URI:
+                self._install_file_drop_target(btn, lambda u=seg.uri: u)
             self._crumbs_box.pack_start(btn, False, False, 0)
         self._crumbs_box.show_all()
+
+        # Keep folder search entry synced with active tab
+        self._syncing_search = True
+        try:
+            is_dir = tab.location.uri != HOME_URI
+            self._search_entry.set_sensitive(is_dir)
+            self._search_entry.set_placeholder_text(
+                f"Search {tab.title} (Ctrl+F)" if is_dir else "Search folder (Ctrl+F)"
+            )
+            if self._search_entry.get_text() != tab.search_query:
+                self._search_entry.set_text(tab.search_query)
+        finally:
+            self._syncing_search = False
 
         if self.model.address_bar.mode == AddressBarMode.ENTRY:
             self._address_stack.set_visible_child_name("entry")
@@ -1567,12 +2038,23 @@ class FilesWindowShell:
             )
             for vol in self.controller.home_snapshot.volumes:
                 if vol.uri:
-                    self._sidebar_box.pack_start(
-                        self._make_sidebar_button(vol.name, vol.uri, vol.icon_name, active_uri),
-                        False,
-                        False,
-                        0,
+                    vol_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+                    vol_btn = self._make_sidebar_button(
+                        vol.name, vol.uri, vol.icon_name, active_uri
                     )
+                    vol_row.pack_start(vol_btn, True, True, 0)
+                    if vol.can_eject:
+                        eject_btn = Gtk.Button.new_from_icon_name(
+                            "media-eject-symbolic", Gtk.IconSize.MENU
+                        )
+                        eject_btn.set_relief(Gtk.ReliefStyle.NONE)
+                        eject_btn.set_tooltip_text(f"Eject {vol.name}")
+                        eject_btn.connect(
+                            "clicked",
+                            lambda _w, u=vol.uri: self.controller.eject_volume(u),
+                        )
+                        vol_row.pack_end(eject_btn, False, False, 0)
+                    self._sidebar_box.pack_start(vol_row, False, False, 0)
 
         self._sidebar_box.show_all()
 
@@ -1593,6 +2075,8 @@ class FilesWindowShell:
             "button-press-event",
             lambda _w, ev, u=uri: self._on_place_middle_click(ev, u),
         )
+        if uri != HOME_URI:
+            self._install_file_drop_target(btn, lambda u=uri: u)
         return btn
 
     def _render_content(self) -> None:
@@ -1606,34 +2090,47 @@ class FilesWindowShell:
         if tab.load_state == TabLoadState.LOADING:
             self._state_title.set_text("Loading…")
             self._state_detail.set_text(tab.location.posix_path or tab.location.uri)
+            self._state_clear_search_btn.hide()
             self._content_stack.set_visible_child_name("state")
             return
         if tab.load_state == TabLoadState.INACCESSIBLE:
             self._state_title.set_text("Permission denied")
             self._state_detail.set_text(tab.error_message or "You do not have access to this folder.")
+            self._state_clear_search_btn.hide()
             self._content_stack.set_visible_child_name("state")
             return
         if tab.load_state == TabLoadState.DISAPPEARED:
             self._state_title.set_text("Location no longer exists")
             self._state_detail.set_text(tab.error_message or (tab.location.posix_path or tab.location.uri))
+            self._state_clear_search_btn.hide()
             self._content_stack.set_visible_child_name("state")
             return
         if tab.load_state == TabLoadState.ERROR:
             self._state_title.set_text("Cannot open this location")
             self._state_detail.set_text(tab.error_message or "Unknown error.")
+            self._state_clear_search_btn.hide()
             self._content_stack.set_visible_child_name("state")
             return
         if tab.load_state == TabLoadState.EMPTY or not tab.items:
             self._state_title.set_text("This folder is empty")
             self._state_detail.set_text(tab.location.posix_path or tab.location.uri)
+            self._state_clear_search_btn.hide()
+            self._content_stack.set_visible_child_name("state")
+            return
+
+        visible = tab.visible_items()
+        if not visible and tab.search_query.strip():
+            self._state_title.set_text(f'No items match "{tab.search_query.strip()}"')
+            self._state_detail.set_text(tab.location.posix_path or tab.location.uri)
+            self._state_clear_search_btn.show()
             self._content_stack.set_visible_child_name("state")
             return
 
         if tab.view_mode == ViewMode.ICONS:
-            self._render_directory_icons(tab.items)
+            self._render_directory_icons(visible)
             self._content_stack.set_visible_child_name("icons")
         else:
-            self._render_directory_list(tab.items)
+            self._render_directory_list(visible)
             self._content_stack.set_visible_child_name("directory")
 
     def _render_directory_icons(self, items: list[FileItem]) -> None:
@@ -1660,6 +2157,9 @@ class FilesWindowShell:
                 "button-press-event",
                 lambda w, event, fi=item: self._on_item_button_press(event, fi, w),
             )
+            self._install_file_drag_source(ev, item)
+            if item.is_dir:
+                self._install_file_drop_target(ev, lambda u=item.uri: u)
             child = Gtk.FlowBoxChild()
             child._kali_item = item
             child.add(ev)
@@ -1721,33 +2221,22 @@ class FilesWindowShell:
 
         item = summary.single_item
         assert item is not None
-        details = self.controller.active_single_details()
 
         preview_img = Gtk.Image.new_from_icon_name(
             "folder" if item.is_dir else "text-x-generic", Gtk.IconSize.DIALOG
         )
         self._details_box.pack_start(preview_img, False, False, 4)
 
-        if details is not None and details.thumbnail_path:
-            self._load_preview_pixbuf_async(details.thumbnail_path, preview_img)
-
         name_lbl = Gtk.Label(label=item.name, xalign=0.0)
         name_lbl.set_line_wrap(True)
         name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         self._details_box.pack_start(name_lbl, False, False, 0)
 
-        rows = [
+        for key, value in (
             ("Type", describe_mime_type(item.mime_type, is_dir=item.is_dir)),
             ("Size", format_size(item.size, is_dir=item.is_dir)),
             ("Modified", format_modified_ts(item.modified_ts)),
-        ]
-        if details is not None:
-            if details.permissions:
-                rows.append(("Permissions", details.permissions))
-            if details.owner:
-                rows.append(("Owner", details.owner))
-
-        for key, value in rows:
+        ):
             k_lbl = Gtk.Label(label=key, xalign=0.0)
             k_lbl.get_style_context().add_class("kali-ux-muted")
             v_lbl = Gtk.Label(label=value, xalign=0.0)
@@ -1755,24 +2244,54 @@ class FilesWindowShell:
             self._details_box.pack_start(k_lbl, False, False, 0)
             self._details_box.pack_start(v_lbl, False, False, 0)
 
+        extra_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self._details_box.pack_start(extra_box, False, False, 0)
         self._details_box.show_all()
 
-    def _load_preview_pixbuf_async(self, path: str, image_widget) -> None:
+        # Load GIO metadata, thumbnail pixbuf, and bounded text snippet off the UI thread.
+        self._load_details_async(item.uri, preview_img, extra_box)
+
+    def _load_details_async(self, uri: str, image_widget, extra_box) -> None:
         self._preview_seq += 1
         seq = self._preview_seq
-        GLib = self._GLib
+        GLib, Gtk, Pango = self._GLib, self._Gtk, self._Pango
 
         def _worker() -> None:
-            try:
-                from gi.repository import GdkPixbuf
+            details = self.controller.metadata_provider.get_details(uri)
+            pixbuf = None
+            if details is not None and details.thumbnail_path:
+                try:
+                    from gi.repository import GdkPixbuf
 
-                pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 192, 144, True)
-            except Exception:
-                return
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        details.thumbnail_path, 192, 144, True
+                    )
+                except Exception:
+                    pixbuf = None
 
             def _apply() -> bool:
-                if seq == self._preview_seq and self.model.preview_pane_visible:
+                if seq != self._preview_seq or not self.model.preview_pane_visible:
+                    return False
+                if pixbuf is not None:
                     image_widget.set_from_pixbuf(pixbuf)
+                if details is not None:
+                    for key, value in (
+                        ("Permissions", details.permissions),
+                        ("Owner", details.owner),
+                    ):
+                        if value:
+                            k_lbl = Gtk.Label(label=key, xalign=0.0)
+                            k_lbl.get_style_context().add_class("kali-ux-muted")
+                            v_lbl = Gtk.Label(label=value, xalign=0.0)
+                            v_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                            extra_box.pack_start(k_lbl, False, False, 0)
+                            extra_box.pack_start(v_lbl, False, False, 0)
+                    if details.text_preview:
+                        snippet_lbl = Gtk.Label(label=details.text_preview, xalign=0.0)
+                        snippet_lbl.set_line_wrap(True)
+                        snippet_lbl.get_style_context().add_class("files-text-preview")
+                        extra_box.pack_start(snippet_lbl, False, False, 6)
+                    extra_box.show_all()
                 return False
 
             GLib.idle_add(_apply)
@@ -1831,6 +2350,16 @@ class FilesWindowShell:
                     "Open in New Tab",
                     lambda i=item: self._new_tab(Location.from_uri(i.uri), activate=False),
                 )
+                if self.controller.is_user_pinned(item.uri):
+                    _add_action(
+                        "Unpin from Quick Access",
+                        lambda i=item: self.controller.unpin_folder(i.uri),
+                    )
+                else:
+                    _add_action(
+                        "Pin to Quick Access",
+                        lambda i=item: self.controller.pin_folder(Location.from_uri(i.uri)),
+                    )
             else:
                 _add_action("Open", lambda i=item: self.controller.open_file(i.uri))
             _add_action("Copy Location", lambda i=item: self._copy_location_text(i.uri))
@@ -1978,6 +2507,9 @@ class FilesWindowShell:
                 "button-press-event",
                 lambda w, event, fi=item: self._on_item_button_press(event, fi, w),
             )
+            self._install_file_drag_source(ev, item)
+            if item.is_dir:
+                self._install_file_drop_target(ev, lambda u=item.uri: u)
             row.add(ev)
             self._dir_listbox.add(row)
 
@@ -1996,11 +2528,122 @@ class FilesWindowShell:
             self._status_label.set_text("Loading…")
             return
         total = len(tab.items)
+        visible = len(tab.visible_items())
         selected = len(tab.selection)
-        if selected:
-            self._status_label.set_text(f"{total} items · {selected} selected")
+        if tab.search_query.strip():
+            base = f"{visible} of {total} items match"
         else:
-            self._status_label.set_text(f"{total} items")
+            base = f"{total} items"
+        if selected:
+            self._status_label.set_text(f"{base} · {selected} selected")
+        else:
+            self._status_label.set_text(base)
+
+    # ---- Drag-and-drop & search helpers ----
+
+    def _active_dir_uri(self) -> str | None:
+        tab = self.model.active_tab
+        if tab is None or tab.location.uri == HOME_URI or tab.location.is_virtual:
+            return None
+        return tab.location.uri
+
+    def _install_file_drag_source(self, widget, item: FileItem) -> None:
+        Gdk, Gtk = self._Gdk, self._Gtk
+        uri_target = Gtk.TargetEntry.new(URI_LIST_MIME, 0, 1)
+        widget.drag_source_set(
+            Gdk.ModifierType.BUTTON1_MASK,
+            [uri_target],
+            Gdk.DragAction.MOVE | Gdk.DragAction.COPY,
+        )
+
+        def _on_drag_get(_w, _ctx, sel, _info, _time, fi=item) -> None:
+            tab = self.model.active_tab
+            if tab is not None and fi.uri in tab.selection:
+                uris = list(tab.selection)
+            else:
+                uris = [fi.uri]
+            sel.set_uris(uris)
+
+        widget.connect("drag-data-get", _on_drag_get)
+
+    def _install_file_drop_target(self, widget, dest_uri_getter: Callable[[], str | None]) -> None:
+        Gdk, Gtk = self._Gdk, self._Gtk
+        uri_target = Gtk.TargetEntry.new(URI_LIST_MIME, 0, 1)
+        widget.drag_dest_set(
+            Gtk.DestDefaults.ALL,
+            [uri_target],
+            Gdk.DragAction.MOVE | Gdk.DragAction.COPY,
+        )
+        widget.connect(
+            "drag-data-received",
+            lambda _w, ctx, _x, _y, sel, _info, _time: self._handle_uri_drop(
+                ctx, sel, dest_uri_getter()
+            ),
+        )
+
+    def _handle_uri_drop(self, drag_context, selection_data, dest_uri: str | None) -> None:
+        if not dest_uri or dest_uri == HOME_URI:
+            return
+        uris = list(selection_data.get_uris() or ())
+        if not uris:
+            raw = selection_data.get_text()
+            if raw:
+                uris = list(decode_uri_list(raw))
+        if not uris:
+            return
+        copy_requested = drag_context.get_selected_action() == self._Gdk.DragAction.COPY
+        self._start_drop_transfer(uris, dest_uri, copy_requested=copy_requested)
+
+    def _start_drop_transfer(
+        self,
+        uris: list[str],
+        dest_uri: str,
+        *,
+        copy_requested: bool,
+        conflict: ConflictPolicy = ConflictPolicy.ASK,
+    ) -> None:
+        def _on_done(result: OperationResult) -> None:
+            if result.status == OperationStatus.CONFLICT:
+                choice = self._prompt_conflict_dialog(len(result.conflict_uris))
+                if choice is not None:
+                    self._start_drop_transfer(
+                        uris,
+                        dest_uri,
+                        copy_requested=copy_requested,
+                        conflict=choice,
+                    )
+
+        self.controller.drop_uris_into_async(
+            uris,
+            dest_uri,
+            copy_requested=copy_requested,
+            conflict=conflict,
+            on_done=_on_done,
+        )
+
+    def _on_search_changed(self, entry) -> None:
+        if self._syncing_search:
+            return
+        self.controller.set_search_query(entry.get_text())
+
+    def _on_search_key_press(self, _entry, event) -> bool:
+        if event.keyval == self._Gdk.KEY_Escape:
+            self._clear_search_and_focus()
+            return True
+        return False
+
+    def _clear_search_and_focus(self) -> None:
+        self.controller.clear_search()
+        self._dir_listbox.grab_focus()
+
+    def _toggle_pin_active_folder(self) -> None:
+        tab = self.model.active_tab
+        if tab is None or tab.location.is_virtual:
+            return
+        if self.controller.is_user_pinned(tab.location.uri):
+            self.controller.unpin_folder(tab.location.uri)
+        else:
+            self.controller.pin_folder(tab.location)
 
     # ---- Interaction handlers ----
 
@@ -2057,13 +2700,55 @@ class FilesWindowShell:
             return True
         return False
 
-    def _on_tab_button_press(self, event, tab_id: str) -> bool:
+    def _on_tab_button_press(self, event, tab_id: str, widget=None) -> bool:
         if event.button == 2:
             self._close_tab(tab_id)
             return True
+        if event.button == 3 and widget is not None:
+            self._show_tab_context_menu(widget, tab_id)
+            return True
         return False
 
-    def _on_tab_drop(self, selection_data, dest_tab_id: str) -> None:
+    def _show_tab_context_menu(self, anchor_widget, tab_id: str) -> None:
+        Gtk = self._Gtk
+        pop = Gtk.Popover.new(anchor_widget)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_border_width(8)
+        for label, cb, enabled in (
+            ("Duplicate Tab", lambda tid=tab_id: self.controller.duplicate_tab(tid), True),
+            (
+                "Reopen Closed Tab",
+                self.controller.reopen_closed_tab,
+                bool(self.model.closed_tabs),
+            ),
+            (
+                "Close Other Tabs",
+                lambda tid=tab_id: self.controller.close_other_tabs(tid),
+                len(self.model.tabs) > 1,
+            ),
+            ("Close Tab", lambda tid=tab_id: self._close_tab(tid), True),
+        ):
+            btn = Gtk.Button(label=label)
+            btn.set_relief(Gtk.ReliefStyle.NONE)
+            btn.get_style_context().add_class("files-sidebar-btn")
+            btn.set_sensitive(enabled)
+            btn.connect("clicked", lambda _w, fn=cb, p=pop: (p.popdown(), fn()))
+            box.pack_start(btn, False, False, 0)
+        box.show_all()
+        pop.add(box)
+        pop.popup()
+
+    def _on_tab_pill_drop(
+        self,
+        drag_context,
+        selection_data,
+        info: int,
+        dest_tab_id: str,
+        dest_tab_uri: str,
+    ) -> None:
+        if info == 1:
+            self._handle_uri_drop(drag_context, selection_data, dest_tab_uri)
+            return
         raw = selection_data.get_text()
         if raw is None:
             return
@@ -2229,8 +2914,14 @@ class FilesWindowShell:
         shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
         key = event.keyval
-        in_address_entry = self.model.address_bar.mode == AddressBarMode.ENTRY
+        in_text_input = (
+            self.model.address_bar.mode == AddressBarMode.ENTRY
+            or self._search_entry.has_focus()
+        )
 
+        if ctrl and shift and key in (Gdk.KEY_t, Gdk.KEY_T):
+            self.controller.reopen_closed_tab()
+            return True
         if ctrl and key in (Gdk.KEY_t, Gdk.KEY_T):
             self._new_tab()
             return True
@@ -2240,10 +2931,18 @@ class FilesWindowShell:
         if ctrl and key in (Gdk.KEY_l, Gdk.KEY_L):
             self._begin_address_edit()
             return True
+        if ctrl and key in (Gdk.KEY_f, Gdk.KEY_F):
+            if self._search_entry.get_sensitive():
+                self._search_entry.grab_focus()
+                self._search_entry.select_region(0, -1)
+            return True
         if ctrl and key in (Gdk.KEY_h, Gdk.KEY_H):
             self.controller.toggle_hidden()
             return True
-        if not in_address_entry:
+        if not in_text_input:
+            if ctrl and key in (Gdk.KEY_z, Gdk.KEY_Z):
+                self.controller.undo_last_async()
+                return True
             if ctrl and shift and key in (Gdk.KEY_n, Gdk.KEY_N):
                 self._prompt_new_folder()
                 return True
@@ -2294,7 +2993,7 @@ class FilesWindowShell:
         if alt and key == Gdk.KEY_Up:
             self._go_up()
             return True
-        if key == Gdk.KEY_Escape and in_address_entry:
+        if key == Gdk.KEY_Escape and self.model.address_bar.mode == AddressBarMode.ENTRY:
             self.model.cancel_address_edit()
             self._render_navigation_and_address()
             return True
@@ -2329,7 +3028,10 @@ def build_initial_window_model(initial_locations: list[str] | str | None = None)
 def run_files_window(initial_locations: list[str] | str | None = None) -> int:
     """Launch the standalone Kali UX Files GTK3 window."""
     Gdk, GLib, Gtk, Pango = _load_files_gtk3()
-    model = build_initial_window_model(initial_locations)
+    if initial_locations:
+        model = build_initial_window_model(initial_locations)
+    else:
+        model = load_files_session()
     shell = FilesWindowShell(model=model, gtk_stack=(Gdk, GLib, Gtk, Pango))
     window = shell.build_window()
     window.connect("destroy", Gtk.main_quit)

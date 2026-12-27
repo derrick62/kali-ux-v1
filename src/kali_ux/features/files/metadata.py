@@ -22,7 +22,20 @@ PREVIEWABLE_IMAGE_MIMES: frozenset[str] = frozenset(
         "image/svg+xml",
     }
 )
+PREVIEWABLE_TEXT_MIMES: frozenset[str] = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/x-shellscript",
+        "application/toml",
+        "application/x-yaml",
+        "application/yaml",
+        "application/javascript",
+    }
+)
 MAX_DIRECT_IMAGE_PREVIEW_BYTES = 10 * 1024 * 1024  # 10 MB safety bound
+MAX_TEXT_PREVIEW_BYTES = 2048
+MAX_TEXT_PREVIEW_LINES = 16
 
 
 @dataclass(frozen=True)
@@ -37,6 +50,7 @@ class ItemDetails:
     permissions: str | None = None
     owner: str | None = None
     thumbnail_path: str | None = None
+    text_preview: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +87,38 @@ def format_unix_mode(mode: int | None) -> str | None:
         return stat.filemode(mode)
     except (TypeError, ValueError):
         return None
+
+
+def is_previewable_text_mime(mime_type: str) -> bool:
+    """Return True if mime_type is a safe plain-text/code/config type."""
+    lowered = mime_type.lower()
+    return lowered.startswith("text/") or lowered in PREVIEWABLE_TEXT_MIMES
+
+
+def read_safe_text_preview(
+    path: Path | str,
+    *,
+    max_bytes: int = MAX_TEXT_PREVIEW_BYTES,
+    max_lines: int = MAX_TEXT_PREVIEW_LINES,
+) -> str | None:
+    """Read a bounded UTF-8 text snippet without executing or loading large files."""
+    try:
+        with open(path, "rb") as fh:
+            chunk = fh.read(max_bytes + 1)
+    except OSError:
+        return None
+    if not chunk or b"\x00" in chunk:
+        return None
+    truncated = len(chunk) > max_bytes
+    text = chunk[:max_bytes].decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        truncated = True
+    snippet = "\n".join(lines).strip()
+    if not snippet:
+        return None
+    return f"{snippet}\n…" if truncated else snippet
 
 
 def freedesktop_thumbnail_path(
@@ -159,15 +205,26 @@ class GioMetadataProvider:
 
         thumb = freedesktop_thumbnail_path(uri, cache_dir=self._thumbnail_cache_dir)
         thumb_str = str(thumb) if thumb is not None else None
+        local_path = gfile.get_path()
         if (
             thumb_str is None
             and not is_dir
             and mime in PREVIEWABLE_IMAGE_MIMES
             and 0 < size <= MAX_DIRECT_IMAGE_PREVIEW_BYTES
+            and local_path
+            and os.path.isfile(local_path)
         ):
-            local_path = gfile.get_path()
-            if local_path and os.path.isfile(local_path):
-                thumb_str = local_path
+            thumb_str = local_path
+
+        text_snippet: str | None = None
+        if (
+            not is_dir
+            and thumb_str is None
+            and is_previewable_text_mime(mime)
+            and local_path
+            and os.path.isfile(local_path)
+        ):
+            text_snippet = read_safe_text_preview(local_path)
 
         return ItemDetails(
             uri=uri,
@@ -178,4 +235,5 @@ class GioMetadataProvider:
             permissions=format_unix_mode(int(mode) if mode else None),
             owner=owner or None,
             thumbnail_path=thumb_str,
+            text_preview=text_snippet,
         )

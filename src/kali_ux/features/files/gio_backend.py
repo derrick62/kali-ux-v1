@@ -21,6 +21,7 @@ from kali_ux.features.files.home import (
     PinnedLocation,
     RecentItem,
     VolumeInfo,
+    load_gtk_bookmarks,
 )
 from kali_ux.features.files.model import FileItem, Location, TabLoadState
 from kali_ux.features.files.operations import (
@@ -392,26 +393,79 @@ def discover_gio_volumes() -> list[VolumeInfo]:
 
 
 class GioHomeDataProvider(HomeDataProvider):
-    """Real HomeDataProvider combining XDG pinned places, GTK/GIO recent files, and GIO mounts."""
+    """Real HomeDataProvider combining XDG pinned places, GTK bookmarks, recent files, and GIO mounts."""
 
     def __init__(
         self,
         *,
         pinned: list[PinnedLocation],
         xbel_path: Path | None = None,
+        bookmarks_path: Path | None = None,
     ) -> None:
         self._pinned = list(pinned)
         self._xbel_path = xbel_path
+        self._bookmarks_path = bookmarks_path
 
     def load_snapshot(self) -> HomeSnapshot:
         recent_items, recent_available = parse_recently_used_xbel(self._xbel_path)
         volumes = discover_gio_volumes()
+        merged_pinned: list[PinnedLocation] = list(self._pinned)
+        seen = {p.uri for p in merged_pinned}
+        for bm in load_gtk_bookmarks(self._bookmarks_path):
+            if bm.uri not in seen:
+                seen.add(bm.uri)
+                merged_pinned.append(bm)
         return HomeSnapshot(
-            pinned=tuple(self._pinned),
+            pinned=tuple(merged_pinned),
             recent_files=tuple(recent_items),
             volumes=tuple(volumes),
             recent_available=recent_available,
         )
+
+
+def eject_volume_async(
+    uri: str,
+    *,
+    on_complete: Callable[[bool, str | None], None],
+) -> None:
+    """Safely eject or unmount a mounted GIO volume asynchronously."""
+    try:
+        Gio, GLib = _load_gio()
+        monitor = Gio.VolumeMonitor.get()
+        target_mount = None
+        for mount in monitor.get_mounts():
+            root = mount.get_root()
+            if root is not None and root.get_uri() == uri:
+                target_mount = mount
+                break
+        if target_mount is None:
+            on_complete(False, "Volume is no longer mounted.")
+            return
+
+        if target_mount.can_eject():
+            def _on_ejected(mount, res) -> None:
+                try:
+                    mount.eject_with_operation_finish(res)
+                    on_complete(True, None)
+                except GLib.Error as exc:
+                    on_complete(False, exc.message or "Could not eject volume.")
+
+            target_mount.eject_with_operation(Gio.MountUnmountFlags.NONE, None, None, _on_ejected)
+        elif target_mount.can_unmount():
+            def _on_unmounted(mount, res) -> None:
+                try:
+                    mount.unmount_with_operation_finish(res)
+                    on_complete(True, None)
+                except GLib.Error as exc:
+                    on_complete(False, exc.message or "Could not unmount volume.")
+
+            target_mount.unmount_with_operation(
+                Gio.MountUnmountFlags.NONE, None, None, _on_unmounted
+            )
+        else:
+            on_complete(False, "This volume cannot be ejected.")
+    except Exception as exc:
+        on_complete(False, str(exc) or "Could not eject volume.")
 
 
 def _validate_entry_name(name: str) -> str | None:

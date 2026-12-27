@@ -191,6 +191,18 @@ def sort_file_items(
     return dirs + files
 
 
+def filter_file_items(items: list[FileItem], query: str) -> list[FileItem]:
+    """Filter items by case-insensitive substring match against name or MIME type."""
+    cleaned = query.strip().lower()
+    if not cleaned:
+        return list(items)
+    return [
+        item
+        for item in items
+        if cleaned in item.name.lower() or cleaned in item.mime_type.lower()
+    ]
+
+
 @dataclass
 class AddressBarState:
     """Tracks breadcrumb vs. editable path entry mode (Ctrl+L)."""
@@ -229,6 +241,7 @@ class TabState:
     view_mode: ViewMode = ViewMode.LIST
     sort_key: SortKey = SortKey.NAME
     sort_descending: bool = False
+    search_query: str = ""
     scroll_offset: float = 0.0
     load_state: TabLoadState = TabLoadState.IDLE
     error_message: str | None = None
@@ -258,6 +271,7 @@ class TabState:
         self.forward_stack.clear()
         self.location = target
         self.selection.clear()
+        self.search_query = ""
         self.scroll_offset = 0.0
         self.error_message = None
         self.load_state = TabLoadState.LOADING if not target.is_virtual else TabLoadState.READY
@@ -270,6 +284,7 @@ class TabState:
         self.forward_stack.append(self.location)
         self.location = self.back_stack.pop()
         self.selection.clear()
+        self.search_query = ""
         self.scroll_offset = 0.0
         self.error_message = None
         return True
@@ -281,6 +296,7 @@ class TabState:
         self.back_stack.append(self.location)
         self.location = self.forward_stack.pop()
         self.selection.clear()
+        self.search_query = ""
         self.scroll_offset = 0.0
         self.error_message = None
         return True
@@ -343,9 +359,21 @@ class TabState:
         """Clear all selected URIs."""
         self.selection.clear()
 
+    def set_search_query(self, query: str) -> list[FileItem]:
+        """Set folder-scoped live search filter and prune selection to visible matches."""
+        self.search_query = query
+        visible = self.visible_items()
+        visible_uris = {item.uri for item in visible}
+        self.selection = [uri for uri in self.selection if uri in visible_uris]
+        return visible
+
+    def visible_items(self) -> list[FileItem]:
+        """Return currently loaded items filtered by this tab's live search query."""
+        return filter_file_items(self.items, self.search_query)
+
     def select_all(self) -> None:
-        """Select all currently loaded items in this tab."""
-        self.selection = [item.uri for item in self.items]
+        """Select all currently visible items in this tab."""
+        self.selection = [item.uri for item in self.visible_items()]
 
     def selected_items(self) -> list[FileItem]:
         """Return FileItem objects matching the current selection order."""
@@ -366,6 +394,7 @@ class FilesWindowModel:
     preview_pane_visible: bool = False
     show_hidden: bool = False
     address_bar: AddressBarState = field(default_factory=AddressBarState)
+    closed_tabs: list[Location] = field(default_factory=list)
     should_close_window: bool = False
     _next_tab_seq: int = field(default=1, repr=False)
 
@@ -414,7 +443,10 @@ class FilesWindowModel:
         if idx is None:
             return False
 
-        self.tabs.pop(idx)
+        closed = self.tabs.pop(idx)
+        self.closed_tabs.append(closed.location)
+        if len(self.closed_tabs) > 20:
+            self.closed_tabs.pop(0)
         self.address_bar.cancel_edit()
         if not self.tabs:
             self.active_tab_id = None
@@ -425,6 +457,107 @@ class FilesWindowModel:
             next_idx = min(idx, len(self.tabs) - 1)
             self.active_tab_id = self.tabs[next_idx].tab_id
         return False
+
+    def reopen_closed_tab(self) -> TabState | None:
+        """Reopen the most recently closed tab (Ctrl+Shift+T)."""
+        if not self.closed_tabs:
+            return None
+        loc = self.closed_tabs.pop()
+        return self.new_tab(location=loc, activate=True)
+
+    def duplicate_tab(self, tab_id: str | None = None) -> TabState | None:
+        """Duplicate a tab at its current location and view mode."""
+        target_id = tab_id or self.active_tab_id
+        if target_id is None:
+            return None
+        idx = self._index_of(target_id)
+        if idx is None:
+            return None
+        source = self.tabs[idx]
+        dup = self.new_tab(location=source.location, activate=True)
+        dup.view_mode = source.view_mode
+        dup.sort_key = source.sort_key
+        dup.sort_descending = source.sort_descending
+        return dup
+
+    def close_other_tabs(self, keep_tab_id: str | None = None) -> int:
+        """Close all tabs except keep_tab_id; returns count closed."""
+        target_id = keep_tab_id or self.active_tab_id
+        if target_id is None or self._index_of(target_id) is None:
+            return 0
+        closed_count = 0
+        for tab in list(self.tabs):
+            if tab.tab_id != target_id:
+                self.close_tab(tab.tab_id)
+                closed_count += 1
+        self.active_tab_id = target_id
+        return closed_count
+
+    def to_session_dict(self) -> dict[str, object]:
+        """Serialize open tabs and UI preferences for session restore."""
+        active_idx = self._index_of(self.active_tab_id) if self.active_tab_id else 0
+        return {
+            "tabs": [
+                {
+                    "uri": tab.location.uri,
+                    "view_mode": tab.view_mode.value,
+                    "sort_key": tab.sort_key.value,
+                    "sort_descending": tab.sort_descending,
+                }
+                for tab in self.tabs
+            ],
+            "active_index": active_idx or 0,
+            "preview_pane_visible": self.preview_pane_visible,
+            "show_hidden": self.show_hidden,
+        }
+
+    @classmethod
+    def from_session_dict(cls, data: dict[str, object]) -> FilesWindowModel:
+        """Restore a FilesWindowModel from serialized session data, falling back cleanly."""
+        raw_tabs = data.get("tabs")
+        if not isinstance(raw_tabs, list) or not raw_tabs:
+            return cls()
+        tabs: list[TabState] = []
+        seq = 1
+        for entry in raw_tabs:
+            if not isinstance(entry, dict):
+                continue
+            uri = entry.get("uri")
+            if not isinstance(uri, str) or not uri.strip():
+                continue
+            try:
+                loc = Location.from_uri(uri)
+            except ValueError:
+                continue
+            try:
+                view_mode = ViewMode(str(entry.get("view_mode", ViewMode.LIST.value)))
+            except ValueError:
+                view_mode = ViewMode.LIST
+            try:
+                sort_key = SortKey(str(entry.get("sort_key", SortKey.NAME.value)))
+            except ValueError:
+                sort_key = SortKey.NAME
+            tabs.append(
+                TabState(
+                    tab_id=f"tab-{seq}",
+                    location=loc,
+                    view_mode=view_mode,
+                    sort_key=sort_key,
+                    sort_descending=bool(entry.get("sort_descending", False)),
+                )
+            )
+            seq += 1
+        if not tabs:
+            return cls()
+        raw_active = data.get("active_index", 0)
+        active_idx = raw_active if isinstance(raw_active, int) and 0 <= raw_active < len(tabs) else 0
+        return cls(
+            tabs=tabs,
+            active_tab_id=tabs[active_idx].tab_id,
+            preview_pane_visible=bool(data.get("preview_pane_visible", False)),
+            show_hidden=bool(data.get("show_hidden", False)),
+            _next_tab_seq=seq,
+        )
 
     def activate_tab(self, tab_id: str) -> TabState:
         """Switch active tab without mutating other tabs' state."""

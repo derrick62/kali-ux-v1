@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
@@ -70,6 +71,87 @@ class FileClipboard:
     def clear(self) -> None:
         self.mode = None
         self.uris = ()
+
+
+def encode_gnome_copied_files(mode: ClipboardMode, uris: Sequence[str]) -> str:
+    """Encode URIs in x-special/gnome-copied-files format (compatible with Thunar/Nautilus)."""
+    action = "cut" if mode == ClipboardMode.CUT else "copy"
+    cleaned = [u.strip() for u in uris if u and u.strip()]
+    return "\n".join([action, *cleaned])
+
+
+def decode_gnome_copied_files(raw: str) -> tuple[ClipboardMode, tuple[str, ...]] | None:
+    """Parse x-special/gnome-copied-files payload into (ClipboardMode, uris)."""
+    lines = [line.strip() for line in raw.replace("\r\n", "\n").splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    action = lines[0].lower()
+    if action == "copy":
+        mode = ClipboardMode.COPY
+    elif action == "cut":
+        mode = ClipboardMode.CUT
+    else:
+        return None
+    uris = tuple(dict.fromkeys(line for line in lines[1:] if "://" in line))
+    if not uris:
+        return None
+    return mode, uris
+
+
+def encode_uri_list(uris: Sequence[str]) -> str:
+    """Encode URIs in standard text/uri-list format (RFC 2483)."""
+    cleaned = [u.strip() for u in uris if u and u.strip()]
+    return "\r\n".join(cleaned) + ("\r\n" if cleaned else "")
+
+
+def decode_uri_list(raw: str) -> tuple[str, ...]:
+    """Decode text/uri-list payload, skipping comments and blank lines."""
+    uris: list[str] = []
+    for line in raw.replace("\r\n", "\n").splitlines():
+        cleaned = line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        if "://" in cleaned or cleaned.startswith("/"):
+            uris.append(Location.from_uri(cleaned).uri)
+    return tuple(dict.fromkeys(uris))
+
+
+@dataclass(frozen=True)
+class UndoRecord:
+    """Reversible file operation record for Ctrl+Z undo."""
+
+    kind: str  # "rename" | "move"
+    description: str
+    # For rename: source_uri=new_uri, target_value=old_name
+    # For move:   moved_pairs=((new_uri, original_parent_uri), ...)
+    source_uri: str | None = None
+    target_value: str | None = None
+    moved_pairs: tuple[tuple[str, str], ...] = ()
+
+
+def resolve_drop_transfer(
+    drag_uris: Sequence[str],
+    dest_dir_uri: str,
+    *,
+    copy_requested: bool = False,
+) -> tuple[ClipboardMode, tuple[str, ...]] | None:
+    """Determine valid transfer mode and filtered URIs for a drag-and-drop target."""
+    if not drag_uris or not dest_dir_uri or dest_dir_uri == HOME_URI:
+        return None
+    filtered: list[str] = []
+    for uri in drag_uris:
+        if not uri or uri == dest_dir_uri:
+            continue
+        loc = Location.from_uri(uri)
+        parent = loc.parent()
+        if not copy_requested and parent is not None and parent.uri == dest_dir_uri:
+            # Dropping an item onto its own current parent directory as a move is a no-op.
+            continue
+        filtered.append(uri)
+    if not filtered:
+        return None
+    mode = ClipboardMode.COPY if copy_requested else ClipboardMode.CUT
+    return mode, tuple(dict.fromkeys(filtered))
 
 
 @dataclass(frozen=True)

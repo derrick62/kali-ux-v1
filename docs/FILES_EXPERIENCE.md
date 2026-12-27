@@ -27,8 +27,11 @@ When a workflow is not supported or is explicitly delegated, Kali UX Files may o
 | Details / Preview pane default state | Off by default (toggleable) |
 | Home recent-files source | GTK/GIO recent files only (`recently-used.xbel`) |
 | Native fallback application | Configured default for `inode/directory` (skipping Kali UX Files), falling back to Thunar |
-| File clipboard scope (v1) | Intentionally window-local in memory; desktop/cross-window `x-special/gnome-copied-files` bridging deferred |
+| File clipboard scope | Desktop-interoperable via `x-special/gnome-copied-files` and `text/uri-list` (compatible with Thunar and multiple Kali UX Files windows), with window-local fallback |
 | Remote `file://host/path` URIs | Preserve original URI without discarding the host authority or treating it as a local POSIX path |
+| Quick Access bookmarks | User-curated Pin/Unpin synced with `~/.config/gtk-3.0/bookmarks` alongside XDG default folders |
+| Folder search | Per-tab live folder-scoped search (`Ctrl+F`) with explicit empty-match state; whole-disk indexing remains deferred |
+| Tab session & Undo | Open tabs persist across restarts via XDG state (`files-session.json`), `Ctrl+Shift+T` reopens closed tabs, and `Ctrl+Z` undoes reversible rename/move operations |
 
 ## 3. Initial scope
 
@@ -88,9 +91,9 @@ The address model is based on GIO locations rather than string concatenation so 
 
 Home is a virtual landing view, not simply the user's home directory. It combines pinned locations, XDG directories, recent files and safely discovered mounted volumes. Recent files are sourced strictly from **GTK/GIO recent-file data** (`~/.local/share/recently-used.xbel` / `Gtk.RecentManager`) without maintaining a separate app-local history database, and Home remains useful when recent-file data is empty or unavailable. Pinned locations are user state stored through XDG-compliant paths.
 
-### Details pane (metadata and thumbnails)
+### Details pane (metadata, thumbnails, and text snippets)
 
-The pane is optional, resizable, and **off by default** (toggleable from the command bar or `Alt+P`) to preserve horizontal space and avoid eager preview work until requested. For one selected item it shows name, type, size, timestamps, readable permissions/ownership, and a safe **cached freedesktop or image thumbnail where supported** (not arbitrary document rendering). For multiple selections it shows aggregate count and size where practical. Thumbnail work is asynchronous, bounded, and cancellable.
+The pane is optional, resizable, and **off by default** (toggleable from the command bar or `Alt+P`) to preserve horizontal space and avoid eager preview work until requested. For one selected item it shows name, type, size, timestamps, readable permissions/ownership, a safe **cached freedesktop or image thumbnail where supported**, or a bounded UTF-8 text snippet (at most 2 KB / 16 lines) for plain-text/code files. For multiple selections it shows aggregate count and size where practical. Metadata and preview work is asynchronous, bounded, and cancellable.
 
 ### Context menu
 
