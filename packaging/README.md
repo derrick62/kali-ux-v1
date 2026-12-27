@@ -1,5 +1,9 @@
-# Packaging status
+# Packaging assets
 
-The alpha source archive is installable with `python -m pip install -e .` inside a user-owned virtual environment. GTK3 and libwnck bindings should be installed from Kali/Debian packages (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-wnck-3.0`) rather than built through pip.
+This directory holds desktop integration assets installed by `debian/kali-ux.install`:
 
-A production `.deb`, APT repository, autostart entry, systemd user unit and uninstall lifecycle are intentionally not shipped yet. They require target-release dependency verification, safe upgrade/removal tests, and explicit user consent for startup integration. Do not run the GUI as root. Do not add an installer that changes input-group membership, disables another gesture daemon, overwrites user autostart files, or modifies XFCE settings without a clear opt-in flow.
+- `kali-ux.desktop` — XFCE Applications menu entry for **Kali UX Control Center** (`kali-ux gui`).
+- `kali-ux-files.desktop` — XFCE Applications menu entry and `inode/directory` handler for **Kali UX Files** (`kali-ux files %U`).
+- `icons/kali-ux.svg` — scalable application icon installed into `/usr/share/icons/hicolor/scalable/apps/`.
+
+Build a portable `.deb` package with `./scripts/build-deb.sh` (outputs `dist/kali-ux_<version>_all.deb` and updates `dist/SHA256SUMS.txt`). Installing the package never starts daemons, enables autostart, changes `inode/directory` defaults, or modifies XFCE shortcuts without explicit user opt-in.

@@ -1,3 +1,5 @@
-# Debian packaging preparation
+# Debian packaging
 
-Debian packaging is intentionally deferred until the alpha feature boundaries and runtime dependencies are verified on the target Kali release. The future package should depend on distribution GTK3/PyGObject/libwnck packages, install only application-owned files, preserve user configuration on upgrade/removal, and not enable autostart or gesture input without an explicit opt-in.
+`debian/` contains the native Debian packaging metadata (`3.0 (native)`) used by `./scripts/build-deb.sh` to produce `dist/kali-ux_<version>_all.deb`.
+
+The package depends on distribution GTK3/PyGObject/GIO/libwnck packages, installs only application-owned files, preserves user configuration on upgrade/removal, and keeps autostart, gesture input, default file manager, and XFCE shortcuts strictly opt-in.

@@ -1,4 +1,4 @@
-kali-ux (0.4.0-1) unstable; urgency=medium
+kali-ux (0.4.0) unstable; urgency=medium
 
   * New baseline release integrating Kali UX Files (Windows 11-inspired
     GTK3/GIO file explorer) as a first-class Kali UX application alongside

@@ -1,6 +1,5 @@
 # Feature Spec — Shared Window Service & Feature Lifecycle Contracts
 
-**Milestone:** 1 (Product definition & architectural foundation)  
 **Modules:** `kali_ux.services.windows`, `kali_ux.core.lifecycle`, `kali_ux.core.registry`, `kali_ux.control_center.model`
 
 ## 1. Shared Window Service (`kali_ux.services.windows`)
@@ -18,7 +17,6 @@
 
 ### Consumers
 - `SnapService` (`features/snap_assist/service.py`)
-- `LayoutMemory` (`features/layout_memory/service.py`)
 
 ## 2. Feature Lifecycle Contract (`kali_ux.core.lifecycle`)
 
@@ -39,5 +37,5 @@ Every feature reports five independent axes via `FeatureState`:
 - `shutdown_all()`: stops all running handlers on application exit.
 
 ### Built-in Handlers
-- `OnDemandLifecycleHandler`: default for stateless/on-demand features (`snap_assist`, `layout_memory`, `launcher`, `quick_panel`, `window_overview`, `window_peek`).
+- `OnDemandLifecycleHandler`: default for stateless/on-demand features (`snap_assist`, `window_overview`, `window_peek`, `files`).
 - `ProcessLifecycleHandler`: wraps supervised child processes (e.g., `SwipeSwitchProcess` owned by `control_center`).

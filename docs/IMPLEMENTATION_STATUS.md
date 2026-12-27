@@ -1,12 +1,17 @@
-# Implementation status — integrated feature prototype
+# Implementation status — Kali UX `0.4.0`
 
-**Release:** 0.3.0-beta.1 (`0.3.0~b1-1`)  
+**Release:** `0.4.0`  
 **Target:** Kali Linux / Debian / Ubuntu XFCE on X11  
-**Verification environment:** Linux build host; automated unit tests pass, live desktop UX validated iteratively with the user
+**Verification environment:** Linux build host; automated unit & GIO tests pass, live desktop UX validated iteratively on Kali XFCE
 
 ## What is implemented
 
-- **Modernized GTK3 Control Center (`org.kali.KaliUX`):** Icon-and-label navigation rail (**SwipeSwitch**, **Snap Assist**, **Diagnostics**, **About**), centered `640px` inset preference groups, semantic status pills, inline Diagnostics health view, developer/maintainer About page, and auto-dismissing (`4s`) status banners.
+- **Modernized GTK3 Control Center (`org.kali.KaliUX`):** Icon-and-label navigation rail (**SwipeSwitch**, **Snap Assist**, **Files**, **Diagnostics**, **About**), centered `640px` inset preference groups, semantic status pills, inline Diagnostics health view, developer/maintainer About page, auto-dismissing (`4s`) status banners, and remembered window size/position.
+- **Kali UX Files (`files`):**
+  - Multi-tab GTK3/GIO navigation shell (`kali-ux files`), breadcrumb + `Ctrl+L` path entry, per-folder scroll memory + Back/Up subfolder focus, Home (GTK bookmarks Quick Access, toggleable Recent Files, ejectable volumes), and live folder search (`Ctrl+F`).
+  - Detailed List (sortable columns) and compact Icons Grid (`Ctrl+Scroll` zoom) with themed MIME icons, async thumbnails, `Ctrl+Click`/`Shift+Click`, Cairo rubber-band multi-selection, drag-and-drop (`text/uri-list`), and X11 desktop clipboard interop (`x-special/gnome-copied-files`).
+  - Asynchronous cancellable GIO file operations with a built-in rounded **Transfer Card** (percentage, bytes, live speed, ETA, Cancel, active-transfer close guard), Trash view (`Restore` / `Empty Trash`), `Shift+Delete`, `Ctrl+Z` Undo, and native archive compress/extract (`.zip`, `.tar.gz`, `.tar.xz`) with zip-slip & tarbomb protection.
+  - Cursor-anchored context menus with side-opening **Open With ▸**, **New ▸**, and **Send To ▸**, searchable **Choose Application / Set Default App** dialog, 3-tab **Properties** (`chmod +x`, async SHA-256/MD5 checksums), Details pane (`Alt+P`), and Control Center opt-in `inode/directory` default + resilient `Super+E` shortcut (automatic Thunar fallback).
 - **SwipeSwitch (`window_switcher`, `gesture_control`):** Normalized `libinput` event parsing, optional unaccelerated deltas, 3-finger MRU switching, Task View, Show Desktop snapshot/restore, 4-finger workspace navigation, PID tracking, and opt-in XDG login autostart (`kali-ux swipeswitch --autostart`).
 - **Task View & Window Peek (`window_overview`, `window_peek`):** Live search filtering, workspace pills, arrow-key navigation, live-XID activation, lazy idle-tick thumbnails with `HYPER` scaling, X11 error trapping, blank-frame rejection, and short-lived in-memory cache.
 - **Snap Assist (`snap_assist`):**
@@ -17,6 +22,6 @@
 
 ## Verification
 
-- **Pytest:** **106 passed, 0 failed** (`PYTHONPATH=src python3 -m pytest -q`).
+- **Pytest:** **171 passed, 0 failed** (`PYTHONPATH=src python3 -m pytest -q`).
 - **Bytecode compilation:** `python3 -m compileall -q src tests` passed.
-- **Debian `.deb` build:** `./scripts/build-deb.sh` passed (`dist/kali-ux_0.3.0~b1-1_all.deb`, hash in `dist/SHA256SUMS.txt`).
+- **Debian `.deb` build:** `./scripts/build-deb.sh` passed (`dist/kali-ux_0.4.0_all.deb`, hash in `dist/SHA256SUMS.txt`).

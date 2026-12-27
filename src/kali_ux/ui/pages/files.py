@@ -18,7 +18,7 @@ def files(app):
         subtitle="Windows 11-inspired GTK3/GIO file explorer that coexists cleanly with Thunar and XFCE.",
     )
 
-    # 1. Application launcher & feature toggle
+    # 1. Feature toggle & launch
     main_group = app._group(page, "Kali UX Files")
     files_feature = app.model.get_feature("files")
 

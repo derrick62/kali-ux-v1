@@ -3274,9 +3274,15 @@ class FilesWindowShell:
         render_seq = self._render_seq
 
         vadj = self._icons_scroll.get_vadjustment()
-        saved_scroll = vadj.get_value() if vadj is not None else 0.0
         tab = self.model.active_tab
+        saved_scroll = (
+            tab.scroll_positions.get(tab.location.uri, tab.scroll_offset)
+            if tab is not None
+            else 0.0
+        )
+        focus_uri = tab.pending_focus_uri if tab is not None else None
         selected_set = set(tab.selection) if tab is not None else set()
+        focus_widget_holder: list[object] = []
 
         for child in self._icons_flowbox.get_children():
             self._icons_flowbox.remove(child)
@@ -3334,6 +3340,8 @@ class FilesWindowShell:
                 self._icons_flowbox.add(child)
                 if item.uri in selected_set:
                     self._icons_flowbox.select_child(child)
+                if focus_uri and item.uri == focus_uri:
+                    focus_widget_holder.append(child)
                 if not item.is_dir:
                     thumb_jobs.append((item, icon_img))
 
@@ -3342,8 +3350,22 @@ class FilesWindowShell:
                 self._load_icon_thumbnails_async(thumb_jobs, thumb_seq)
             if end < len(items):
                 GLib.idle_add(_append_chunk, end)
-            elif vadj is not None and saved_scroll > 0:
-                GLib.idle_add(lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1])
+            else:
+                if focus_widget_holder:
+                    target_w = focus_widget_holder[0]
+                    if tab is not None:
+                        tab.pending_focus_uri = None
+                    GLib.idle_add(
+                        lambda w=target_w: (
+                            self._scroll_widget_into_view(self._icons_scroll, w),
+                            w.grab_focus(),
+                            False,
+                        )[2]
+                    )
+                elif vadj is not None and saved_scroll > 0:
+                    GLib.idle_add(
+                        lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1]
+                    )
             return False
 
         _append_chunk(0)
@@ -4045,8 +4067,14 @@ class FilesWindowShell:
                     btn.set_label(f"{base_title}{arrow}" if tab.sort_key == key else base_title)
 
         vadj = self._dir_scroll.get_vadjustment()
-        saved_scroll = vadj.get_value() if vadj is not None else 0.0
+        saved_scroll = (
+            tab.scroll_positions.get(tab.location.uri, tab.scroll_offset)
+            if tab is not None
+            else 0.0
+        )
+        focus_uri = tab.pending_focus_uri if tab is not None else None
         selected_set = set(tab.selection) if tab is not None else set()
+        focus_widget_holder: list[object] = []
 
         for child in self._dir_listbox.get_children():
             self._dir_listbox.remove(child)
@@ -4112,12 +4140,28 @@ class FilesWindowShell:
                 self._dir_listbox.add(row)
                 if item.uri in selected_set:
                     self._dir_listbox.select_row(row)
+                if focus_uri and item.uri == focus_uri:
+                    focus_widget_holder.append(row)
 
             self._dir_listbox.show_all()
             if end < len(items):
                 GLib.idle_add(_append_chunk, end)
-            elif vadj is not None and saved_scroll > 0:
-                GLib.idle_add(lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1])
+            else:
+                if focus_widget_holder:
+                    target_w = focus_widget_holder[0]
+                    if tab is not None:
+                        tab.pending_focus_uri = None
+                    GLib.idle_add(
+                        lambda w=target_w: (
+                            self._scroll_widget_into_view(self._dir_scroll, w),
+                            w.grab_focus(),
+                            False,
+                        )[2]
+                    )
+                elif vadj is not None and saved_scroll > 0:
+                    GLib.idle_add(
+                        lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1]
+                    )
             return False
 
         _append_chunk(0)
@@ -4275,19 +4319,53 @@ class FilesWindowShell:
         self.controller.clear_transient_error()
         self._error_banner.hide()
 
+    def _capture_active_scroll(self) -> None:
+        tab = self.model.active_tab
+        if tab is None or tab.location.uri == HOME_URI:
+            return
+        scroll_win = self._icons_scroll if tab.view_mode == ViewMode.ICONS else self._dir_scroll
+        vadj = scroll_win.get_vadjustment()
+        if vadj is not None:
+            val = float(vadj.get_value())
+            tab.scroll_offset = val
+            tab.scroll_positions[tab.location.uri] = val
+
+    @staticmethod
+    def _scroll_widget_into_view(scroll_win, widget) -> None:
+        vadj = scroll_win.get_vadjustment()
+        if vadj is None:
+            return
+        alloc = widget.get_allocation()
+        page_size = vadj.get_page_size()
+        if page_size <= 0:
+            return
+        cur = vadj.get_value()
+        top = float(alloc.y)
+        bottom = float(alloc.y + alloc.height)
+        if top < cur or bottom > (cur + page_size):
+            # Center the returned-to folder cleanly inside the viewport.
+            target = max(0.0, top - max(0.0, (page_size - alloc.height) / 2.0))
+            max_val = max(0.0, vadj.get_upper() - page_size)
+            vadj.set_value(min(target, max_val))
+
     def _navigate_to(self, location: Location) -> None:
+        self._capture_active_scroll()
         self.controller.navigate_to(location)
 
     def _go_back(self) -> None:
+        self._capture_active_scroll()
         self.controller.go_back()
 
     def _go_forward(self) -> None:
+        self._capture_active_scroll()
         self.controller.go_forward()
 
     def _go_up(self) -> None:
+        self._capture_active_scroll()
         self.controller.go_up()
 
     def _new_tab(self, location: Location | None = None, *, activate: bool = True) -> None:
+        self._capture_active_scroll()
         self.controller.new_tab(location=location, activate=activate)
         if not activate:
             self._render_tabs()
@@ -4300,6 +4378,7 @@ class FilesWindowShell:
             self.window.destroy()
 
     def _activate_tab(self, tab_id: str) -> None:
+        self._capture_active_scroll()
         self.controller.activate_tab(tab_id)
 
     def _begin_address_edit(self) -> None:

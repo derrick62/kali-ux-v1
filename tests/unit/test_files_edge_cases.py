@@ -239,3 +239,38 @@ def test_create_file_duplicate_and_open_with_helpers(tmp_path: Path) -> None:
     missing = open_file_with_app(created.affected_uris[0], "nonexistent-app-xyz.desktop")
     assert missing.ok is False
     assert missing.error_message is not None
+
+
+def test_back_and_up_restore_scroll_and_auto_select_exited_folder() -> None:
+    window = FilesWindowModel()
+    tab = window.active_tab
+    assert tab is not None
+
+    parent = Location.from_path("/tmp/projects")
+    child = Location.from_path("/tmp/projects/kali-ux")
+    grandchild = Location.from_path("/tmp/projects/kali-ux/src")
+
+    tab.navigate(parent)
+    tab.scroll_offset = 420.0
+    tab.navigate(child)
+    assert tab.scroll_positions[parent.uri] == 420.0
+
+    # Going Back restores parent's scroll offset AND sets pending_focus_uri to child.
+    assert tab.go_back() is True
+    assert tab.location == parent
+    assert tab.scroll_offset == 420.0
+    assert tab.pending_focus_uri == child.uri
+
+    # When parent's items load, child is automatically selected.
+    tab.set_items(
+        [
+            FileItem(uri="file:///tmp/projects/alpha", name="alpha", is_dir=True),
+            FileItem(uri=child.uri, name="kali-ux", is_dir=True),
+        ]
+    )
+    assert tab.selection == [child.uri]
+
+    # Navigating from grandchild straight to parent (e.g. breadcrumb click) also highlights child!
+    tab.navigate(grandchild)
+    tab.navigate(parent)
+    assert tab.pending_focus_uri == child.uri

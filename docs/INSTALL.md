@@ -4,7 +4,7 @@
 
 - **OS / Desktop:** Kali Linux, Debian, Ubuntu, Xubuntu, Linux Mint, and other Debian-based X11 desktops (XFCE / `xfwm4` primary target; Wayland is not supported).
 - **Python:** 3.10 or newer.
-- **Native bindings:** GTK3, PyGObject, GdkX11, and libwnck from Debian/Ubuntu packages.
+- **Native bindings:** GTK3, PyGObject, GIO/GVfs, GdkX11, and libwnck from Debian/Ubuntu packages.
 
 ---
 
@@ -14,21 +14,21 @@ From the repository root:
 
 ```bash
 ./scripts/build-deb.sh
-sudo apt install ./dist/kali-ux_0.3.0~b1-1_all.deb
+sudo apt install ./dist/kali-ux_0.4.0_all.deb
 ```
 
-If `0.3.0~b1-1` is already installed and you rebuilt the package, pass `--reinstall`:
+If `0.4.0` is already installed and you rebuilt the package, pass `--reinstall`:
 
 ```bash
-sudo apt install --reinstall ./dist/kali-ux_0.3.0~b1-1_all.deb
+sudo apt install --reinstall ./dist/kali-ux_0.4.0_all.deb
 ```
 
 This installs:
 - CLI and GUI entry points: `/usr/bin/kali-ux`, `/usr/bin/kali-ux-gui`, `/usr/bin/kali-ux-swipeswitch`
 - Python package: `/usr/lib/python3/dist-packages/kali_ux/`
-- Desktop entry and custom icon: `/usr/share/applications/kali-ux.desktop`, `/usr/share/icons/hicolor/scalable/apps/kali-ux.svg`
+- Desktop entries and custom icon: `/usr/share/applications/kali-ux.desktop`, `/usr/share/applications/kali-ux-files.desktop`, `/usr/share/icons/hicolor/scalable/apps/kali-ux.svg`
 
-> **Note:** Installing the package does **not** start any background daemon, enable login autostart, modify XFCE settings, or change input device permissions.
+> **Note:** Installing the package does **not** start any background daemon, enable login autostart, change your default file manager, modify XFCE settings, or change input device permissions.
 
 ---
 
@@ -46,7 +46,7 @@ sudo apt install \
 
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
-python -m pip install --no-deps -e '.[dev]'
+python3 -m pip install --no-deps -e '.[dev]'
 ```
 
 ---
@@ -58,6 +58,7 @@ kali-ux init
 kali-ux --version
 kali-ux status
 kali-ux gui
+kali-ux files
 ```
 
 ### Touchpad access for SwipeSwitch
@@ -74,15 +75,16 @@ sudo usermod -aG input "$USER"
 ```
 
 ### Background helpers & CLI usage
-All background helpers and autostart entries are opt-in and can be toggled in `kali-ux gui` or run directly:
+All background helpers, autostart entries, and desktop integrations are opt-in and can be toggled in `kali-ux gui` or run directly:
 
 ```bash
+kali-ux files [path_or_uri...]       # Launch Kali UX Files (Home or specific locations)
 kali-ux swipeswitch --autostart on   # Start SwipeSwitch on login
 kali-ux snap --watch                 # Edge-tile Snap Assist + top-center Snap Bar
 kali-ux snap                         # Visual Snap Layouts picker (Super+Z)
 ```
 
-You can bind `Super+Arrow` / `Super+Z` (Snap Assist) directly from `kali-ux gui`.
+You can bind `Super+Arrow` / `Super+Z` (Snap Assist) and `Super+E` / Default File Manager (Kali UX Files) directly from `kali-ux gui`.
 
 ---
 
@@ -119,10 +121,14 @@ rm -f ~/.config/autostart/kali-ux-swipeswitch.desktop \
 rm -rf ~/.config/kali-ux ~/.config/swipeswitch ~/.local/share/kali-ux ~/.cache/kali-ux
 ```
 
-### 4. Optional: Remove XFCE keyboard shortcuts bound via Control Center
+### 4. Optional: Restore default file manager & remove XFCE shortcuts bound via Control Center
+If you opted in to setting Kali UX Files as the default file manager or binding XFCE shortcuts:
+
 ```bash
+xdg-mime default thunar.desktop inode/directory 2>/dev/null || true
 for key in '<Super>Left' '<Super>Right' '<Super>Up' '<Super>Down'; do
   xfconf-query -c xfce4-keyboard-shortcuts -p "/xfwm4/custom/$key" -r 2>/dev/null || true
 done
 xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Super>z" -r 2>/dev/null || true
+xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Super>e" -r 2>/dev/null || true
 ```

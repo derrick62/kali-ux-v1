@@ -1,4 +1,4 @@
-"""Shared user-session notification helper (no root, respects Focus Mode)."""
+"""Shared user-session notification helper (no root, optional DND callback)."""
 
 from __future__ import annotations
 

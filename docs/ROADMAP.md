@@ -1,88 +1,42 @@
 # Kali UX — Development Roadmap
 
-**Current baseline:** 0.3.0-alpha.6  
-**Product direction:** a cohesive desktop experience for Kali XFCE/X11, not a Control Center full of unrelated utilities.
+**Current baseline:** `0.4.0`  
+**Product direction:** a cohesive desktop experience for Kali XFCE/X11 focused on window navigation, tiling, and file browsing—not a Control Center full of unrelated utilities.
 
 ## Product principles
 
-- Integrate with XFCE and `xfwm4`; do not replace the window manager.
+- Integrate with XFCE, `xfwm4`, Thunar, and GIO; do not replace the desktop environment.
 - Share platform services and keep feature responsibilities separate.
-- Make gestures, shortcuts and overlays predictable, cancellable and keyboard-accessible.
-- Respect user configuration, XDG paths, privacy and system ownership.
-- Implement the agreed feature set as a coherent system, then polish the interactions together.
-- Never call a feature production-ready until its target-desktop acceptance criteria pass.
+- Make gestures, shortcuts, overlays, and file operations predictable, cancellable, and keyboard-accessible.
+- Respect user configuration, XDG paths, privacy, and system ownership.
+- Keep documentation strictly aligned with available features.
 
-## Phase A — Product and architecture foundation
+## Completed milestones
 
-**Status: established.** Product scope, initial platform, design principles, module boundaries, privacy rules, testing strategy and architecture decisions are documented.
+- **Phase A — Product and architecture foundation:** Core configuration, XDG paths, five-state lifecycle contract, shared `WindowService`, design tokens, and read-only diagnostics.
+- **Phase B — Core desktop suite (`0.3.0-beta.1`):** SwipeSwitch, shared Gesture Control & conflict scanning, Task View, Window Peek, Snap Assist (top-center Snap Bar, edge-drop watcher, `Super+Z` Snap Layouts, `Super+Arrow` native tiling), modernized GTK3 Control Center, and reproducible Debian `.deb` packaging.
+- **Phase C — Kali UX Files (`0.4.0`):** Standalone Windows 11-inspired GTK3/GIO file explorer (`kali-ux files`) with tabs, breadcrumbs, live search, Detailed List & Icons Grid views, rubber-band multi-selection, drag-and-drop, X11 clipboard interop with Thunar, built-in async Transfer Card, native archive compress/extract, side-opening Open With & Set Default App, 3-tab Properties (`chmod +x`, checksums), Details pane, Control Center integration, and resilient `Super+E` Thunar fallback.
 
-## Phase B — Integrated feature implementation
+## Current & upcoming priorities
 
-**Status: broad implementation present in alpha.6; live integration remains open.**
+### Target-desktop stabilization & acceptance
 
-The initial suite now contains working code paths for:
+- Continue live Kali XFCE/X11 validation across multi-monitor and HiDPI (125% / 150%) setups.
+- Validate Kali UX Files against large directories, removable USB volumes, GVfs/SFTP/SMB mounts, copy conflicts, and transfer cancellation.
+- Validate SwipeSwitch physical touchpad feel, rapid reversals, and coexistence with existing gesture handlers.
+- Validate Snap Assist across CSD/non-CSD windows, panels/work areas, and multi-monitor layouts.
 
-- SwipeSwitch and Task View.
-- Gesture input ownership, action routing and conflict reporting.
-- Window Peek previews.
-- Snap Assist.
-- Clipboard History.
-- Quick Panel.
-- Focus Tools.
-- Application Launcher.
-- Layout Memory.
-- Control Center and diagnostics.
+### Engineering hardening & packaging maturity
 
-The goal of this phase was to give every agreed module a real service boundary and a usable interface rather than leaving placeholder folders or mock-only screens. The alpha.6 implementation is the first integrated feature pass, not a claim of production acceptance.
+- Add automated X11/XFCE integration tests in a controlled session.
+- Evaluate long-term gesture input provider alternatives beyond `libinput debug-events`.
+- Test clean `apt install`, upgrade (`0.3.0~b1` -> `0.4.0`), reinstall, and `apt remove`/`purge` lifecycles on a clean Kali VM.
+- Consider a signed APT repository once package lifecycle tests are automated.
 
-## Phase C — Target-desktop integration and stabilization
+### Compatibility expansion (future)
 
-This is the next critical phase. Validate the entire system on Kali XFCE/X11:
-
-- Confirm `libinput debug-events` device access, event stream, cancellation and coexistence with existing gesture handlers.
-- Test three- and four-finger gestures on the physical touchpad, including reversals, quick sequences and timeouts.
-- Validate overlay monitor placement, focus, keyboard dismissal, previews, minimized windows and fullscreen behavior.
-- Validate `xfwm4` snapping, panels/work areas, window constraints and multi-monitor arrangements.
-- Validate Focus Mode property creation/restoration and behavior across logout/restart.
-- Validate clipboard owner changes, copy-back, pause/clear and interactions with a system clipboard manager.
-- Validate launcher desktop-entry behavior and missing application states.
-- Validate layout restore with windows moved, closed, restarted or moved between workspaces.
-- Exercise feature enable/disable, Control Center shutdown and session logout.
-
-Exit criteria: no stuck overlays or orphaned listener; no unintended changes to input permissions or other services; safe fallbacks for unsupported windows; clear user-facing errors; all critical desktop workflows pass manual acceptance.
-
-## Phase D — Visual and interaction polish
-
-Polish the integrated experience rather than each module in isolation:
-
-- Align spacing, typography, icons, surface hierarchy, borders, shadows and motion.
-- Improve monitor-aware sizing and density for small/large displays.
-- Add reduced-motion behavior and verify keyboard/focus paths.
-- Refine snapping suggestions, Task View card behavior and Quick Panel affordances.
-- Review GTK theme integration and light/dark appearance on Kali themes.
-- Profile responsiveness, thumbnail capture and resource use with many windows.
-
-## Phase E — Engineering hardening
-
-- Add X11 integration tests in a controlled XFCE session.
-- Test malformed configuration, interrupted commands, process/device disconnect and partial failures.
-- Review input listener supervision and decide whether a dedicated supported input API is preferable to `libinput debug-events`.
-- Review clipboard privacy policy and optional persistence only if there is a justified use case.
-- Review logging and diagnostic redaction.
-- Establish a support matrix and stable feature lifecycle contract.
-
-## Phase F — Packaging and public release
-
-- Complete Debian packaging metadata.
-- Test clean install, upgrade, reinstall, removal and interrupted package operations.
-- Preserve user configuration and avoid enabling autostart or input ownership without explicit opt-in.
-- Publish source and verified artifacts with checksums and release notes.
-- Consider a signed APT repository after package lifecycle tests are stable.
-
-## Phase G — Compatibility expansion
-
-Investigate other X11 desktops and Wayland through separate platform adapters. Wayland is not an extension of the current X11 implementation; it requires compositor-specific window and input APIs.
+- Investigate additional X11 desktops and Wayland through separate platform adapters (Wayland requires compositor-specific window and input APIs).
 
 ## Definition of done
 
-A feature is complete only when its specification, implementation, automated tests, target-desktop tests, failure handling, documentation and packaging impact have been reviewed. Alpha.6 has a broad implementation, but Phase C acceptance is still outstanding.
+A feature is complete only when its specification, implementation, automated tests, target-desktop checks, failure handling, documentation, and packaging impact have been reviewed.

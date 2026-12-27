@@ -246,7 +246,12 @@ def about(app):
         if local_icon.is_file()
         else app.Gtk.Image.new_from_icon_name("kali-ux", app.Gtk.IconSize.DIALOG)
     )
-    app._row(group, f"Kali UX {__version__}", "SwipeSwitch · Snap Assist · Task View", icon)
+    app._row(
+        group,
+        f"Kali UX {__version__}",
+        "SwipeSwitch · Snap Assist · Task View · Kali UX Files",
+        icon,
+    )
     gh_btn = app.Gtk.LinkButton.new_with_label(
         "https://github.com/derrick62/kali-ux-v1", "GitHub"
     )

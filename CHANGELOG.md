@@ -69,3 +69,39 @@ All notable project changes are recorded here. This file begins with the foundat
 ### Remaining acceptance
 
 Live physical touchpad input/permissions, multi-monitor geometry, compositor edge cases, and `apt install`/`remove` lifecycle still require final manual acceptance on the target Kali XFCE/X11 desktop. No APT repository or systemd user unit is shipped; user login autostart is strictly opt-in via `~/.config/autostart/`.
+
+## 0.4.0 — Kali UX Files, Control Center Integration & Desktop Polish
+
+**Release Date:** 2026-12-27 · **Package:** `dist/kali-ux_0.4.0_all.deb` · **Automated tests:** `171 passed`
+
+### Highlights
+
+- **Kali UX Files (`kali-ux files`):** A Windows 11-inspired, native GTK3/GIO file explorer built specifically for Kali Linux XFCE that coexists cleanly with Thunar and native desktop services.
+- **Navigation & Tab Experience:**
+  - Multi-tab window with scrollable tab strip, drag-to-reorder (stable tab IDs), `Ctrl+T` (opens **Home**), `Ctrl+W` (permanent close; closing the last tab closes the window), `Ctrl+Tab` / `Ctrl+Shift+Tab`, and `Ctrl+1..9` tab jump.
+  - New windows always open fresh on **Home** while restoring your saved window geometry and UI preferences.
+  - Interactive breadcrumb address bar with `Ctrl+L` editable path entry, `Alt+Left`/`Alt+Right` + mouse thumb buttons (8 & 9), `Alt+Up`/`Backspace`, per-folder scroll-position memory, and automatic selection + scroll-into-view of the folder you just exited.
+  - Per-tab folder-scoped live search (`Ctrl+F`) with explicit empty-match state and type-ahead quick jump.
+- **Views, Icons & Selection:**
+  - **Detailed List** (default, with clickable `Name | Date Modified | Type | Size` sort headers) and compact **Icons Grid** (`Ctrl+MouseWheel` Small/Medium/Large zoom), both using real themed `Gio.content_type_get_icon()` MIME icons and async thumbnails.
+  - Standard mouse interaction: single-click select, double-click open, `Ctrl+Click` toggle, `Shift+Click` range select, full-canvas rubber-band (marquee) selection in both List and Icon views, and drag-and-drop (`text/uri-list`) onto folders, breadcrumbs, sidebar places, tabs, and external apps.
+- **File Operations & Transfer Card:**
+  - Fully asynchronous, cancellable GIO operations off the GTK thread: **Create Folder**, **New Empty File**, **Rename** (with filename-stem pre-selection), **Copy / Cut / Paste** (same-folder Copy+Paste auto-duplicates without a conflict prompt), **Duplicate**, **Move to Trash**, **Trash view (`trash:///`)** with **Restore** & **Empty Trash**, confirmed **Permanent Delete (`Shift+Delete`)**, **Undo (`Ctrl+Z`)**, and **Make Link** (symlinks).
+  - Real X11 desktop clipboard interoperability (`x-special/gnome-copied-files` + `text/uri-list`) with Thunar and multiple Kali UX Files windows.
+  - Built-in **Transfer Card** with percentage, bytes transferred, live transfer speed, ETA, Cancel button, and active-transfer window-close guard.
+- **Native Archives, Open With & Properties:**
+  - Native **Compress…** (`.zip`, `.tar.gz`, `.tar.xz`), **Extract Here**, and **Extract To…** with zip-slip path-traversal protection and automatic tarbomb subfolder wrapping.
+  - Cursor-anchored context menus with side-opening **Open With ▸**, **New ▸**, and **Send To ▸** (Desktop link, Quick Access, mounted USB drives) displaying real full-color `Gio.AppInfo` icons.
+  - Searchable **Choose Another Application / Set Default App** dialog (`set_as_default_for_type`) for setting defaults like `.mp4`, `.mkv`, or `.pdf`, wired into **Open With ▸**, **Properties → General (`Opens with: [Change…]`)**, and automatic fallback when a file has no default app.
+  - 3-tab **Properties (`Alt+Enter`)** dialog (**General**, **Permissions** with live **`chmod +x`** toggle, and async **SHA-256 / MD5 Checksums**), plus **Open Terminal Here (`F4`)** and **Run in Terminal** for executables.
+- **Home, Details Pane & Popover Polish:**
+  - User-curated **Quick Access** synced with `~/.config/gtk-3.0/bookmarks`, toggleable **Hide Recent Files on Home** (in both Files and Control Center), ejectable removable volumes, toggleable **Details** pane (`Alt+P`, off by default) with async metadata, thumbnails, symlink targets, and bounded UTF-8 text snippets, plus grouped checkboxes in the **More Options (`⋯`)** and **Sort** popovers.
+- **Control Center & Resilient `Super+E` Integration:**
+  - Registered `files` in the feature registry and added a dedicated **Files** page to `kali-ux gui` (Launch, opt-in reversible **Default File Manager** toggle, opt-in **`Super+E`** shortcut, and **Show recent files on Home**).
+  - Resilient `Super+E` binding opens **Kali UX Files** when installed and set as default, and seamlessly falls back to **Thunar** otherwise with zero errors.
+  - Hardened window size and position persistence across both **Kali UX Files** and **Kali UX Control Center** on `xfwm4`.
+
+### Verification & Artifacts
+
+- **Automated tests:** `171 passed` (`python3 -m compileall -q src tests && PYTHONPATH=src python3 -m pytest -q`) and full Debian package build test pass.
+- **Packages in `dist/`:** `kali-ux_0.4.0_all.deb` (new baseline; `kali-ux_0.3.0~b1_all.deb` preserved) with verified `dist/SHA256SUMS.txt`.

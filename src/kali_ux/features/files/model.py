@@ -290,6 +290,8 @@ class TabState:
     sort_descending: bool = False
     search_query: str = ""
     scroll_offset: float = 0.0
+    scroll_positions: dict[str, float] = field(default_factory=dict)
+    pending_focus_uri: str | None = None
     load_state: TabLoadState = TabLoadState.IDLE
     error_message: str | None = None
     items: list[FileItem] = field(default_factory=list)
@@ -310,16 +312,36 @@ class TabState:
     def can_go_up(self) -> bool:
         return self.location.parent() is not None
 
+    @staticmethod
+    def _direct_child_toward(ancestor: Location, descendant: Location) -> str | None:
+        """If descendant is inside ancestor, return the URI of ancestor's direct child along that path."""
+        anc_path = ancestor.posix_path
+        desc_path = descendant.posix_path
+        if anc_path is None or desc_path is None or anc_path == desc_path:
+            return None
+        anc = PurePosixPath(anc_path)
+        desc = PurePosixPath(desc_path)
+        try:
+            rel = desc.relative_to(anc)
+        except ValueError:
+            return None
+        if not rel.parts:
+            return None
+        return Location.from_path(anc / rel.parts[0]).uri
+
     def navigate(self, target: Location) -> bool:
         """Navigate to target, pushing current location to back_stack."""
         if target.uri == self.location.uri:
             return False
-        self.back_stack.append(self.location)
+        previous = self.location
+        self.scroll_positions[previous.uri] = self.scroll_offset
+        self.back_stack.append(previous)
         self.forward_stack.clear()
         self.location = target
         self.selection.clear()
         self.search_query = ""
-        self.scroll_offset = 0.0
+        self.pending_focus_uri = self._direct_child_toward(target, previous)
+        self.scroll_offset = self.scroll_positions.get(target.uri, 0.0)
         self.error_message = None
         self.load_state = TabLoadState.LOADING if not target.is_virtual else TabLoadState.READY
         return True
@@ -328,11 +350,14 @@ class TabState:
         """Move one step back in this tab's history."""
         if not self.back_stack:
             return False
-        self.forward_stack.append(self.location)
+        previous = self.location
+        self.scroll_positions[previous.uri] = self.scroll_offset
+        self.forward_stack.append(previous)
         self.location = self.back_stack.pop()
         self.selection.clear()
         self.search_query = ""
-        self.scroll_offset = 0.0
+        self.pending_focus_uri = self._direct_child_toward(self.location, previous)
+        self.scroll_offset = self.scroll_positions.get(self.location.uri, 0.0)
         self.error_message = None
         return True
 
@@ -340,11 +365,13 @@ class TabState:
         """Move one step forward in this tab's history."""
         if not self.forward_stack:
             return False
+        self.scroll_positions[self.location.uri] = self.scroll_offset
         self.back_stack.append(self.location)
         self.location = self.forward_stack.pop()
         self.selection.clear()
         self.search_query = ""
-        self.scroll_offset = 0.0
+        self.pending_focus_uri = None
+        self.scroll_offset = self.scroll_positions.get(self.location.uri, 0.0)
         self.error_message = None
         return True
 
@@ -363,7 +390,10 @@ class TabState:
             descending=self.sort_descending,
         )
         valid_uris = {item.uri for item in self.items}
-        self.selection = [uri for uri in self.selection if uri in valid_uris]
+        if self.pending_focus_uri and self.pending_focus_uri in valid_uris:
+            self.selection = [self.pending_focus_uri]
+        else:
+            self.selection = [uri for uri in self.selection if uri in valid_uris]
         self.error_message = None
         self.load_state = TabLoadState.EMPTY if not self.items else TabLoadState.READY
 
