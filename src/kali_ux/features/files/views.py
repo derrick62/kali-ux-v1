@@ -396,7 +396,8 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     background-color: alpha(@theme_fg_color, 0.05);
 }}
 .files-listbox row:selected {{
-    background-color: alpha(@theme_selected_bg_color, 0.22);
+    background-color: alpha(@theme_selected_bg_color, 0.28);
+    border: 1px solid alpha(@theme_selected_bg_color, 0.65);
     color: @theme_fg_color;
 }}
 .files-flowbox {{
@@ -405,10 +406,12 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
 .files-flowbox flowboxchild {{
     border-radius: 8px;
     padding: 2px;
+    border: 1px solid transparent;
     {transition_rule}
 }}
 .files-flowbox flowboxchild:selected {{
-    background-color: alpha(@theme_selected_bg_color, 0.22);
+    background-color: alpha(@theme_selected_bg_color, 0.28);
+    border: 1px solid alpha(@theme_selected_bg_color, 0.65);
     color: @theme_fg_color;
 }}
 .files-cmd-btn {{
@@ -1950,6 +1953,8 @@ class FilesWindowShell:
         self._geometry_save_timer_id: int | None = None
         self._restoring_geometry = True
         self._rubber_band_start: tuple[float, float] | None = None
+        self._rubber_band_current: tuple[float, float] | None = None
+        self._selection_anchor_index: int | None = None
         self._context_popover = None
         self.controller = controller or FilesShellController(
             model=model,
@@ -2279,15 +2284,23 @@ class FilesWindowShell:
         dir_container.pack_start(self._dir_scroll, True, True, 0)
         self._content_stack.add_named(dir_container, "directory")
 
-        # Directory page (Icons / Grid view) wrapped in a full-canvas EventBox so empty-space
-        # clicks, context menus, and drag-and-drop work anywhere in the pane.
+        # Directory page (Icons / Grid view) wrapped in a full-canvas EventBox + Overlay
+        # so empty-space clicks, visible rubber-band selection, context menus, and DnD work everywhere.
         self._icons_scroll = Gtk.ScrolledWindow()
         self._icons_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        icons_overlay = Gtk.Overlay()
         self._icons_canvas = Gtk.EventBox()
         self._icons_canvas.get_style_context().add_class("files-flowbox")
         self._icons_canvas.set_hexpand(True)
         self._icons_canvas.set_vexpand(True)
+        self._icons_canvas.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.BUTTON1_MOTION_MASK
+        )
         self._icons_canvas.connect("button-press-event", self._on_icons_canvas_button_press)
+        self._icons_canvas.connect("motion-notify-event", self._on_icons_motion)
+        self._icons_canvas.connect("button-release-event", self._on_icons_release)
         self._install_file_drop_target(self._icons_canvas, lambda: self._active_dir_uri())
 
         self._icons_flowbox = Gtk.FlowBox()
@@ -2310,7 +2323,16 @@ class FilesWindowShell:
         self._icons_scroll.connect("scroll-event", self._on_icons_scroll_event)
         self._install_file_drop_target(self._icons_flowbox, lambda: self._active_dir_uri())
         self._icons_canvas.add(self._icons_flowbox)
-        self._icons_scroll.add(self._icons_canvas)
+        icons_overlay.add(self._icons_canvas)
+
+        self._rubber_band_area = Gtk.DrawingArea()
+        self._rubber_band_area.set_halign(Gtk.Align.FILL)
+        self._rubber_band_area.set_valign(Gtk.Align.FILL)
+        self._rubber_band_area.connect("draw", self._on_rubber_band_draw)
+        icons_overlay.add_overlay(self._rubber_band_area)
+        icons_overlay.set_overlay_pass_through(self._rubber_band_area, True)
+
+        self._icons_scroll.add(icons_overlay)
         self._content_stack.add_named(self._icons_scroll, "icons")
 
         # Loading / Empty / No-Search-Match / Error state page
@@ -3283,6 +3305,7 @@ class FilesWindowShell:
                 child = Gtk.FlowBoxChild()
                 child._kali_item = item
                 ev = Gtk.EventBox()
+                ev.set_visible_window(False)
                 ev.set_above_child(False)
                 ev.add(tile)
                 ev.connect(
@@ -4060,6 +4083,7 @@ class FilesWindowShell:
                 hbox.pack_start(size_lbl, False, False, 0)
 
                 ev = Gtk.EventBox()
+                ev.set_visible_window(False)
                 ev.set_above_child(False)
                 ev.add(hbox)
                 ev.connect(
@@ -4351,17 +4375,60 @@ class FilesWindowShell:
 
     def _on_item_button_press(self, event, item: FileItem, widget=None, container=None) -> bool:
         Gdk = self._Gdk
+        tab = self.model.active_tab
         if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
             if item.is_dir:
                 self._navigate_to(Location.from_uri(item.uri))
             else:
                 self._open_or_choose_app(item)
             return True
+        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS and container is not None:
+            ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+            shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+            is_icons = tab is not None and tab.view_mode == ViewMode.ICONS
+            idx = container.get_index()
+            if shift and self._selection_anchor_index is not None:
+                lo, hi = sorted((self._selection_anchor_index, idx))
+                if is_icons:
+                    if not ctrl:
+                        self._icons_flowbox.unselect_all()
+                    for c in self._icons_flowbox.get_children():
+                        if lo <= c.get_index() <= hi:
+                            self._icons_flowbox.select_child(c)
+                else:
+                    if not ctrl:
+                        self._dir_listbox.unselect_all()
+                    for r in self._dir_listbox.get_children():
+                        if lo <= r.get_index() <= hi:
+                            self._dir_listbox.select_row(r)
+                return True
+            if ctrl:
+                self._selection_anchor_index = idx
+                if is_icons:
+                    if container.is_selected():
+                        self._icons_flowbox.unselect_child(container)
+                    else:
+                        self._icons_flowbox.select_child(container)
+                else:
+                    if container.is_selected():
+                        self._dir_listbox.unselect_row(container)
+                    else:
+                        self._dir_listbox.select_row(container)
+                return True
+            self._selection_anchor_index = idx
+            if not container.is_selected():
+                if is_icons:
+                    self._icons_flowbox.unselect_all()
+                    self._icons_flowbox.select_child(container)
+                else:
+                    self._dir_listbox.unselect_all()
+                    self._dir_listbox.select_row(container)
+            # Return False so GTK's drag-source threshold can still begin a drag on motion.
+            return False
         if event.button == 2 and item.is_dir:
             self._new_tab(Location.from_uri(item.uri), activate=False)
             return True
         if event.button == 3 and widget is not None:
-            tab = self.model.active_tab
             if tab is not None and item.uri not in tab.selection and container is not None:
                 if tab.view_mode == ViewMode.ICONS:
                     self._icons_flowbox.unselect_all()
@@ -4378,13 +4445,26 @@ class FilesWindowShell:
         if row is not None:
             return False
         listbox.unselect_all()
+        self._selection_anchor_index = None
         if event.button == 3:
             self._show_context_menu(listbox, None, pointer_pos=(event.x, event.y))
             return True
         return False
 
     def _on_icons_canvas_button_press(self, canvas, event) -> bool:
+        # Ignore clicks that originated on an icon tile inside _icons_flowbox.
+        coords = canvas.translate_coordinates(self._icons_flowbox, int(event.x), int(event.y))
+        if coords is not None:
+            fx, fy = coords
+            if self._icons_flowbox.get_child_at_pos(int(fx), int(fy)) is not None:
+                return False
         self._icons_flowbox.unselect_all()
+        self._selection_anchor_index = None
+        if event.button == 1:
+            self._rubber_band_start = (event.x, event.y)
+            self._rubber_band_current = (event.x, event.y)
+            self._rubber_band_area.queue_draw()
+            return True
         if event.button == 3:
             self._show_context_menu(canvas, None, pointer_pos=(event.x, event.y))
             return True
@@ -4394,43 +4474,82 @@ class FilesWindowShell:
         child = flowbox.get_child_at_pos(int(event.x), int(event.y))
         if child is not None:
             self._rubber_band_start = None
+            self._rubber_band_current = None
             return False
         flowbox.unselect_all()
+        self._selection_anchor_index = None
         if event.button == 1:
-            self._rubber_band_start = (event.x, event.y)
-            return False
+            coords = flowbox.translate_coordinates(self._icons_canvas, int(event.x), int(event.y))
+            pt = (float(coords[0]), float(coords[1])) if coords is not None else (event.x, event.y)
+            self._rubber_band_start = pt
+            self._rubber_band_current = pt
+            self._rubber_band_area.queue_draw()
+            return True
         if event.button == 3:
             self._show_context_menu(flowbox, None, pointer_pos=(event.x, event.y))
             return True
         return False
 
-    def _on_icons_motion(self, flowbox, event) -> bool:
+    def _on_icons_motion(self, widget, event) -> bool:
         if self._rubber_band_start is None:
             return False
         if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
             self._rubber_band_start = None
+            self._rubber_band_current = None
+            self._rubber_band_area.queue_draw()
             return False
+        if widget is not self._icons_canvas:
+            coords = widget.translate_coordinates(self._icons_canvas, int(event.x), int(event.y))
+            cur = (float(coords[0]), float(coords[1])) if coords is not None else (event.x, event.y)
+        else:
+            cur = (event.x, event.y)
+        self._rubber_band_current = cur
+        self._rubber_band_area.queue_draw()
+
         x1, y1 = self._rubber_band_start
-        rx1, rx2 = min(x1, event.x), max(x1, event.x)
-        ry1, ry2 = min(y1, event.y), max(y1, event.y)
-        if (rx2 - rx1) < 8 and (ry2 - ry1) < 8:
+        rx1, rx2 = min(x1, cur[0]), max(x1, cur[0])
+        ry1, ry2 = min(y1, cur[1]), max(y1, cur[1])
+        if (rx2 - rx1) < 6 and (ry2 - ry1) < 6:
             return False
-        for child in flowbox.get_children():
+        fb_alloc = self._icons_flowbox.get_allocation()
+        for child in self._icons_flowbox.get_children():
             alloc = child.get_allocation()
+            cx = alloc.x + fb_alloc.x
+            cy = alloc.y + fb_alloc.y
             intersects = (
-                alloc.x < rx2
-                and (alloc.x + alloc.width) > rx1
-                and alloc.y < ry2
-                and (alloc.y + alloc.height) > ry1
+                cx < rx2
+                and (cx + alloc.width) > rx1
+                and cy < ry2
+                and (cy + alloc.height) > ry1
             )
             if intersects:
-                flowbox.select_child(child)
+                self._icons_flowbox.select_child(child)
             else:
-                flowbox.unselect_child(child)
+                self._icons_flowbox.unselect_child(child)
+        return True
+
+    def _on_icons_release(self, _widget, _event) -> bool:
+        if self._rubber_band_start is not None:
+            self._rubber_band_start = None
+            self._rubber_band_current = None
+            self._rubber_band_area.queue_draw()
         return False
 
-    def _on_icons_release(self, _flowbox, _event) -> bool:
-        self._rubber_band_start = None
+    def _on_rubber_band_draw(self, _area, cr) -> bool:
+        if self._rubber_band_start is None or self._rubber_band_current is None:
+            return False
+        x1, y1 = self._rubber_band_start
+        x2, y2 = self._rubber_band_current
+        rx, ry = min(x1, x2), min(y1, y2)
+        rw, rh = abs(x2 - x1), abs(y2 - y1)
+        if rw < 6 and rh < 6:
+            return False
+        cr.set_source_rgba(0.24, 0.56, 0.96, 0.18)
+        cr.rectangle(rx, ry, rw, rh)
+        cr.fill_preserve()
+        cr.set_source_rgba(0.24, 0.56, 0.96, 0.75)
+        cr.set_line_width(1.2)
+        cr.stroke()
         return False
 
     def _on_icons_scroll_event(self, _widget, event) -> bool:
