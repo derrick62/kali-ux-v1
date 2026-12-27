@@ -9,6 +9,7 @@
 | Snap Assist | 8 half/quarter presets, 6 screen-adaptive multi-pane Snap Layouts (`kali-ux snap` / `Super+Z`), top-center Snap Bar (`TopDragBarTracker`, `150ms` dwell + drop-on-pane), `xfwm4` edge-drop watcher (`kali-ux snap --watch`), `SnapAssistOverlay` (MRU ordering, lazy thumbnails, quarter chaining, `1–9` hotkeys), `_NET_FRAME_EXTENTS` + `_GTK_FRAME_EXTENTS` alignment, native `xfwm4` `Super+Arrow` shortcut binding, and opt-in login autostart | Uses `WindowService` / `wmctrl` / `xprop`; `xfwm4` remains authoritative |
 | Control Center | Modernized `Gtk.Application` (`org.kali.KaliUX`) with icon navigation rail (**SwipeSwitch**, **Snap Assist**, **Diagnostics**, **About**), inset preference groups, status pills, inline Diagnostics, About page, custom `kali-ux.svg` icon, `Ctrl+Q` quit, and opt-in XFCE shortcut binders | Enabling a preference does not silently start a daemon |
 | Diagnostics | X11/GTK/tool capability checks and read-only process/autostart scan for known gesture tools | Read-only; never mutates system settings or input permissions |
+| Kali UX Files | **Proposed:** tabbed file-browsing application with Windows 11-inspired tabs, command bar, breadcrumbs, Home, details/preview pane and compact context menus | Pre-implementation design; GTK3, GIO/GVfs and XFCE/X11 target; native file-manager fallback |
 
 ## Feature-state vocabulary
 

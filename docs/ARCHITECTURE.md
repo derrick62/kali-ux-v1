@@ -32,7 +32,7 @@ Platform adapters (X11 / GTK / Gio / xfconf / libinput)
 
 ### Feature modules
 
-Features own user-visible behavior: SwipeSwitch, Task View, Snap Assist, Clipboard History, Quick Panel, Focus Tools, Application Launcher, Window Peek and Layout Memory. A feature must not reach into another feature's private implementation when a shared service or platform adapter exists.
+Features own user-visible behavior: SwipeSwitch, Task View, Snap Assist, Clipboard History, Quick Panel, Focus Tools, Application Launcher, Kali UX Files, Window Peek and Layout Memory. A feature must not reach into another feature's private implementation when a shared service or platform adapter exists.
 
 ### Shared core
 
@@ -88,6 +88,10 @@ Clipboard History watches the X11 `CLIPBOARD` selection through GTK and stores b
 
 Quick Panel delegates to existing XFCE tools. Focus Tools uses `xfconf-query` and tracks the prior value or whether Kali UX created the DND property. The Application Launcher reads XDG desktop-entry directories and launches through `gio`; it does not execute the desktop-file `Exec` string itself.
 
+### File browsing
+
+Kali UX Files is an on-demand GTK3 application. It owns tabs, navigation presentation, Home, selection-aware actions, details/preview presentation and its visual interaction model. GIO/GVfs, XDG desktop integration, Trash, mounted-volume services and the native file manager remain authoritative for filesystem integration and delegated operations. The feature must not become a privileged helper, file-management daemon or replacement for Thunar.
+
 ## Package map
 
 ```text
@@ -108,6 +112,7 @@ src/kali_ux/
     quick_panel/                XFCE settings action adapters
     focus_tools/                reversible timed DND helper
     launcher/                   XDG desktop-entry discovery/launch
+    files/                      proposed tabbed file-browsing experience
     layout_memory/              named geometry/workspace snapshots
     window_overview/            Task View feature boundary
 ```
