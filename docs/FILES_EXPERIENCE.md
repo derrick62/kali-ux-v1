@@ -15,7 +15,20 @@ Kali UX Files is an on-demand user application, not a Control Center page and no
 
 The application owns its presentation and navigation state. GLib/GIO/GVfs, the desktop MIME system, the Trash implementation, mounted-volume services and XFCE remain authoritative for filesystem and desktop integration wherever practical.
 
-When a workflow is not supported or is explicitly delegated, Kali UX Files may open the location in the system file manager. The native fallback must be visible and predictable; it must not silently alter file associations.
+When a workflow is not supported or is explicitly delegated, Kali UX Files may open the location in the native fallback file manager: the **configured desktop default handler for `inode/directory`**, skipping Kali UX Files itself to prevent self-recursion and falling back to **Thunar** (`thunar.desktop` / `thunar`) if no other default is configured. The native fallback must be visible and predictable; it must not silently alter file associations.
+
+## 2.1 Resolved product decisions
+
+| Topic | Decision |
+|---|---|
+| Last tab closed (`Ctrl+W` / close button) | Close the window |
+| New tab (`+` / `Ctrl+T`) default location | Home (virtual landing view) |
+| Default view mode | Detailed List view |
+| Details / Preview pane default state | Off by default (toggleable) |
+| Home recent-files source | GTK/GIO recent files only (`recently-used.xbel`) |
+| Native fallback application | Configured default for `inode/directory` (skipping Kali UX Files), falling back to Thunar |
+| File clipboard scope (v1) | Intentionally window-local in memory; desktop/cross-window `x-special/gnome-copied-files` bridging deferred |
+| Remote `file://host/path` URIs | Preserve original URI without discarding the host authority or treating it as a local POSIX path |
 
 ## 3. Initial scope
 
@@ -51,13 +64,13 @@ Each tab owns its current location, navigation history, selection, scroll positi
 
 Required interactions:
 
-- `+` and `Ctrl+T` create a tab at the configured new-tab location.
-- `Ctrl+W` closes the active tab; the last-tab policy must be documented and consistent.
+- `+` and `Ctrl+T` create a new tab opened at **Home** by default.
+- `Ctrl+W` closes the active tab; closing the **last remaining tab closes the window** (matching Windows 11 File Explorer and browsers).
 - `Ctrl+Tab` and `Ctrl+Shift+Tab` switch tabs.
 - Middle-clicking a directory opens it in a new tab.
 - Dragging a tab changes its order.
 
-Files open with the desktop default application unless another action is selected. Directories navigate within the active tab by default.
+The default view mode for new tabs is **Detailed List view** (with Icons/Grid available as an alternate view). Files open with the desktop default application unless another action is selected. Directories navigate within the active tab by default.
 
 ### Command bar
 
@@ -73,11 +86,11 @@ The address model is based on GIO locations rather than string concatenation so 
 
 ### Home
 
-Home is a virtual landing view, not simply the user's home directory. It combines pinned locations, XDG directories, recent files and safely discovered mounted volumes. It remains useful when recent-file data is unavailable. Pinned locations are user state stored through XDG-compliant paths.
+Home is a virtual landing view, not simply the user's home directory. It combines pinned locations, XDG directories, recent files and safely discovered mounted volumes. Recent files are sourced strictly from **GTK/GIO recent-file data** (`~/.local/share/recently-used.xbel` / `Gtk.RecentManager`) without maintaining a separate app-local history database, and Home remains useful when recent-file data is empty or unavailable. Pinned locations are user state stored through XDG-compliant paths.
 
-### Details and preview pane
+### Details pane (metadata and thumbnails)
 
-The pane is optional and resizable. For one selected item it may show name, type, size, timestamps, readable permissions/ownership and a safe thumbnail or preview. For multiple selections it should show aggregate count and size where practical. Preview work must be asynchronous, bounded and cancellable.
+The pane is optional, resizable, and **off by default** (toggleable from the command bar or `Alt+P`) to preserve horizontal space and avoid eager preview work until requested. For one selected item it shows name, type, size, timestamps, readable permissions/ownership, and a safe **cached freedesktop or image thumbnail where supported** (not arbitrary document rendering). For multiple selections it shows aggregate count and size where practical. Thumbnail work is asynchronous, bounded, and cancellable.
 
 ### Context menu
 

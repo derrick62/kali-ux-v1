@@ -48,6 +48,13 @@ def build_parser():
         help="Enable, disable, or inspect SwipeSwitch XDG login autostart",
     )
     sub.add_parser("gui", help="Open the Kali UX GTK3 Control Center")
+    files = sub.add_parser("files", help="Open the Kali UX Files navigation shell")
+    files.add_argument(
+        "locations",
+        nargs="*",
+        default=[],
+        help="Optional starting paths or URIs (opens each in a tab; defaults to Home)",
+    )
     return p
 
 
@@ -106,6 +113,14 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             return run_gui()
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(exc)
+            return 1
+    if a.command == "files":
+        from kali_ux.features.files.views import run_files_window
+
+        try:
+            return run_files_window(a.locations)
         except (RuntimeError, ValueError, OSError) as exc:
             print(exc)
             return 1

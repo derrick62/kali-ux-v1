@@ -1,0 +1,510 @@
+"""Pure domain models for Kali UX Files tabs, navigation, selection, and breadcrumbs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import PurePosixPath
+from urllib.parse import quote, unquote, urlparse
+
+HOME_URI = "kali-ux://home"
+
+
+class ViewMode(str, Enum):
+    """Supported directory presentation modes."""
+
+    LIST = "list"
+    ICONS = "icons"
+
+
+class SortKey(str, Enum):
+    """Supported directory sort keys."""
+
+    NAME = "name"
+    MODIFIED = "modified"
+    TYPE = "type"
+    SIZE = "size"
+
+
+class TabLoadState(str, Enum):
+    """Lifecycle states for a tab's active location."""
+
+    IDLE = "idle"
+    LOADING = "loading"
+    READY = "ready"
+    EMPTY = "empty"
+    INACCESSIBLE = "inaccessible"
+    DISAPPEARED = "disappeared"
+    ERROR = "error"
+
+
+class AddressBarMode(str, Enum):
+    """Presentation mode of the address bar."""
+
+    BREADCRUMBS = "breadcrumbs"
+    ENTRY = "entry"
+
+
+@dataclass(frozen=True)
+class BreadcrumbSegment:
+    """Single clickable segment in the breadcrumb address bar."""
+
+    label: str
+    uri: str
+    is_current: bool = False
+
+
+@dataclass(frozen=True)
+class Location:
+    """GIO-compatible location descriptor (virtual or filesystem URI)."""
+
+    uri: str
+    label: str
+    is_virtual: bool = False
+
+    @classmethod
+    def home(cls) -> Location:
+        """Return the virtual Home landing view location."""
+        return cls(uri=HOME_URI, label="Home", is_virtual=True)
+
+    @classmethod
+    def from_path(cls, path: str | PurePosixPath) -> Location:
+        """Build a file:// Location from an absolute POSIX path."""
+        posix = PurePosixPath(str(path))
+        if not posix.is_absolute():
+            raise ValueError(f"Expected absolute POSIX path, got: {path!r}")
+        normalized = str(posix)
+        uri = "file://" + quote(normalized, safe="/")
+        label = "/" if normalized == "/" else posix.name
+        return cls(uri=uri, label=label, is_virtual=False)
+
+    @classmethod
+    def from_uri(cls, uri: str) -> Location:
+        """Parse a URI string into a Location."""
+        cleaned = uri.strip()
+        if not cleaned:
+            raise ValueError("Location URI cannot be empty.")
+        if cleaned == HOME_URI:
+            return cls.home()
+        if cleaned.startswith("/"):
+            return cls.from_path(cleaned)
+        parsed = urlparse(cleaned)
+        if not parsed.scheme:
+            raise ValueError(f"Unsupported location format: {uri!r}")
+        if parsed.scheme == "file":
+            host = (parsed.netloc or "").lower()
+            if host in ("", "localhost"):
+                path = unquote(parsed.path) or "/"
+                return cls.from_path(path)
+            # Remote file://host/path authority: preserve original URI without
+            # silently discarding the host or treating it as a local POSIX path.
+            path_part = unquote(parsed.path).rstrip("/")
+            label = PurePosixPath(path_part).name if path_part else parsed.netloc
+            return cls(uri=cleaned, label=label, is_virtual=True)
+        if parsed.scheme == "trash":
+            return cls(uri="trash:///", label="Trash", is_virtual=True)
+        path_part = unquote(parsed.path).rstrip("/")
+        label = PurePosixPath(path_part).name if path_part else (parsed.netloc or parsed.scheme)
+        return cls(uri=cleaned, label=label, is_virtual=True)
+
+    @property
+    def posix_path(self) -> str | None:
+        """Return the decoded local POSIX path for local file:// locations, else None."""
+        parsed = urlparse(self.uri)
+        if parsed.scheme != "file" or (parsed.netloc or "").lower() not in ("", "localhost"):
+            return None
+        return unquote(parsed.path) or "/"
+
+    def parent(self) -> Location | None:
+        """Return the parent Location, or None for root/virtual roots."""
+        path = self.posix_path
+        if path is None or path == "/":
+            return None
+        return Location.from_path(PurePosixPath(path).parent)
+
+    def breadcrumbs(self) -> list[BreadcrumbSegment]:
+        """Decompose this location into clickable breadcrumb segments."""
+        if self.uri == HOME_URI:
+            return [BreadcrumbSegment(label="Home", uri=HOME_URI, is_current=True)]
+
+        path = self.posix_path
+        if path is None:
+            return [BreadcrumbSegment(label=self.label, uri=self.uri, is_current=True)]
+
+        posix = PurePosixPath(path)
+        parts = posix.parts
+        segments: list[BreadcrumbSegment] = []
+        current = PurePosixPath("/")
+        for index, part in enumerate(parts):
+            if index == 0:
+                current = PurePosixPath("/")
+                label = "/"
+            else:
+                current = current / part
+                label = part
+            loc = Location.from_path(current)
+            segments.append(
+                BreadcrumbSegment(
+                    label=label,
+                    uri=loc.uri,
+                    is_current=(index == len(parts) - 1),
+                )
+            )
+        return segments
+
+
+@dataclass(frozen=True)
+class FileItem:
+    """Minimal directory-entry representation used by models and views."""
+
+    uri: str
+    name: str
+    is_dir: bool
+    size: int = 0
+    modified_ts: float | None = None
+    mime_type: str = "application/octet-stream"
+    is_hidden: bool = False
+    is_symlink: bool = False
+
+
+def sort_file_items(
+    items: list[FileItem],
+    *,
+    sort_key: SortKey = SortKey.NAME,
+    descending: bool = False,
+) -> list[FileItem]:
+    """Sort items keeping directories grouped before files."""
+    dirs = [item for item in items if item.is_dir]
+    files = [item for item in items if not item.is_dir]
+
+    def _key(item: FileItem):
+        if sort_key == SortKey.MODIFIED:
+            return (item.modified_ts or 0.0, item.name.lower())
+        if sort_key == SortKey.TYPE:
+            return (item.mime_type.lower(), item.name.lower())
+        if sort_key == SortKey.SIZE:
+            return (item.size, item.name.lower())
+        return item.name.lower()
+
+    dirs.sort(key=_key, reverse=descending)
+    files.sort(key=_key, reverse=descending)
+    return dirs + files
+
+
+@dataclass
+class AddressBarState:
+    """Tracks breadcrumb vs. editable path entry mode (Ctrl+L)."""
+
+    mode: AddressBarMode = AddressBarMode.BREADCRUMBS
+    edit_text: str = ""
+    error_message: str | None = None
+
+    def begin_edit(self, location: Location) -> None:
+        """Switch to editable entry seeded with the active location."""
+        self.mode = AddressBarMode.ENTRY
+        self.edit_text = location.posix_path or location.uri
+        self.error_message = None
+
+    def cancel_edit(self) -> None:
+        """Restore breadcrumb presentation and clear transient edit error."""
+        self.mode = AddressBarMode.BREADCRUMBS
+        self.edit_text = ""
+        self.error_message = None
+
+    def fail_edit(self, message: str) -> None:
+        """Keep entry mode active and explain why navigation failed."""
+        self.mode = AddressBarMode.ENTRY
+        self.error_message = message
+
+
+@dataclass
+class TabState:
+    """Independent navigation, history, selection, and view state for one tab."""
+
+    tab_id: str
+    location: Location = field(default_factory=Location.home)
+    back_stack: list[Location] = field(default_factory=list)
+    forward_stack: list[Location] = field(default_factory=list)
+    selection: list[str] = field(default_factory=list)
+    view_mode: ViewMode = ViewMode.LIST
+    sort_key: SortKey = SortKey.NAME
+    sort_descending: bool = False
+    scroll_offset: float = 0.0
+    load_state: TabLoadState = TabLoadState.IDLE
+    error_message: str | None = None
+    items: list[FileItem] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        return self.location.label
+
+    @property
+    def can_go_back(self) -> bool:
+        return bool(self.back_stack)
+
+    @property
+    def can_go_forward(self) -> bool:
+        return bool(self.forward_stack)
+
+    @property
+    def can_go_up(self) -> bool:
+        return self.location.parent() is not None
+
+    def navigate(self, target: Location) -> bool:
+        """Navigate to target, pushing current location to back_stack."""
+        if target.uri == self.location.uri:
+            return False
+        self.back_stack.append(self.location)
+        self.forward_stack.clear()
+        self.location = target
+        self.selection.clear()
+        self.scroll_offset = 0.0
+        self.error_message = None
+        self.load_state = TabLoadState.LOADING if not target.is_virtual else TabLoadState.READY
+        return True
+
+    def go_back(self) -> bool:
+        """Move one step back in this tab's history."""
+        if not self.back_stack:
+            return False
+        self.forward_stack.append(self.location)
+        self.location = self.back_stack.pop()
+        self.selection.clear()
+        self.scroll_offset = 0.0
+        self.error_message = None
+        return True
+
+    def go_forward(self) -> bool:
+        """Move one step forward in this tab's history."""
+        if not self.forward_stack:
+            return False
+        self.back_stack.append(self.location)
+        self.location = self.forward_stack.pop()
+        self.selection.clear()
+        self.scroll_offset = 0.0
+        self.error_message = None
+        return True
+
+    def go_up(self) -> bool:
+        """Navigate to the parent directory when one exists."""
+        parent = self.location.parent()
+        if parent is None:
+            return False
+        return self.navigate(parent)
+
+    def set_items(self, items: list[FileItem]) -> None:
+        """Replace loaded items (sorted by this tab's sort settings) and prune selection."""
+        self.items = sort_file_items(
+            list(items),
+            sort_key=self.sort_key,
+            descending=self.sort_descending,
+        )
+        valid_uris = {item.uri for item in self.items}
+        self.selection = [uri for uri in self.selection if uri in valid_uris]
+        self.error_message = None
+        self.load_state = TabLoadState.EMPTY if not self.items else TabLoadState.READY
+
+    def set_sort(self, sort_key: SortKey, *, descending: bool | None = None) -> None:
+        """Update sort key/order for this tab and re-sort loaded items."""
+        if descending is None:
+            if sort_key == self.sort_key:
+                self.sort_descending = not self.sort_descending
+            else:
+                self.sort_key = sort_key
+                self.sort_descending = False
+        else:
+            self.sort_key = sort_key
+            self.sort_descending = descending
+        if self.items:
+            self.items = sort_file_items(
+                self.items,
+                sort_key=self.sort_key,
+                descending=self.sort_descending,
+            )
+
+    def set_selection(self, uris: list[str]) -> None:
+        """Replace selection with deduplicated URIs in caller order."""
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for uri in uris:
+            if uri not in seen:
+                seen.add(uri)
+                ordered.append(uri)
+        self.selection = ordered
+
+    def toggle_selection(self, uri: str) -> None:
+        """Toggle a single URI in the current selection."""
+        if uri in self.selection:
+            self.selection.remove(uri)
+        else:
+            self.selection.append(uri)
+
+    def clear_selection(self) -> None:
+        """Clear all selected URIs."""
+        self.selection.clear()
+
+    def select_all(self) -> None:
+        """Select all currently loaded items in this tab."""
+        self.selection = [item.uri for item in self.items]
+
+    def selected_items(self) -> list[FileItem]:
+        """Return FileItem objects matching the current selection order."""
+        by_uri = {item.uri: item for item in self.items}
+        return [by_uri[uri] for uri in self.selection if uri in by_uri]
+
+    def breadcrumbs(self) -> list[BreadcrumbSegment]:
+        """Return breadcrumb segments for this tab's current location."""
+        return self.location.breadcrumbs()
+
+
+@dataclass
+class FilesWindowModel:
+    """Top-level pure state for one Kali UX Files window."""
+
+    tabs: list[TabState] = field(default_factory=list)
+    active_tab_id: str | None = None
+    preview_pane_visible: bool = False
+    show_hidden: bool = False
+    address_bar: AddressBarState = field(default_factory=AddressBarState)
+    should_close_window: bool = False
+    _next_tab_seq: int = field(default=1, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.tabs:
+            self.new_tab(Location.home(), activate=True)
+        elif self.active_tab_id is None:
+            self.active_tab_id = self.tabs[0].tab_id
+
+    @property
+    def active_tab(self) -> TabState | None:
+        if self.active_tab_id is None:
+            return None
+        for tab in self.tabs:
+            if tab.tab_id == self.active_tab_id:
+                return tab
+        return None
+
+    def new_tab(self, location: Location | None = None, *, activate: bool = True) -> TabState:
+        """Create a new tab (defaults to Home and Detailed List view)."""
+        tab_id = f"tab-{self._next_tab_seq}"
+        self._next_tab_seq += 1
+        target = location or Location.home()
+        tab = TabState(tab_id=tab_id, location=target, view_mode=ViewMode.LIST)
+        self.tabs.append(tab)
+        if activate or self.active_tab_id is None:
+            self.active_tab_id = tab.tab_id
+            self.address_bar.cancel_edit()
+        return tab
+
+    def open_directory_in_new_tab(
+        self,
+        location: Location,
+        *,
+        activate: bool = False,
+    ) -> TabState:
+        """Open a directory in a new tab (e.g. middle-click behavior)."""
+        return self.new_tab(location=location, activate=activate)
+
+    def close_tab(self, tab_id: str | None = None) -> bool:
+        """Close a tab; returns True and marks should_close_window if it was the last tab."""
+        target_id = tab_id or self.active_tab_id
+        if target_id is None:
+            return False
+        idx = self._index_of(target_id)
+        if idx is None:
+            return False
+
+        self.tabs.pop(idx)
+        self.address_bar.cancel_edit()
+        if not self.tabs:
+            self.active_tab_id = None
+            self.should_close_window = True
+            return True
+
+        if target_id == self.active_tab_id:
+            next_idx = min(idx, len(self.tabs) - 1)
+            self.active_tab_id = self.tabs[next_idx].tab_id
+        return False
+
+    def activate_tab(self, tab_id: str) -> TabState:
+        """Switch active tab without mutating other tabs' state."""
+        idx = self._index_of(tab_id)
+        if idx is None:
+            raise KeyError(f"Unknown tab_id: {tab_id!r}")
+        self.active_tab_id = tab_id
+        self.address_bar.cancel_edit()
+        return self.tabs[idx]
+
+    def next_tab(self) -> TabState | None:
+        """Activate the next tab with wrap-around (Ctrl+Tab)."""
+        if not self.tabs or self.active_tab_id is None:
+            return None
+        idx = self._index_of(self.active_tab_id)
+        if idx is None:
+            return None
+        next_idx = (idx + 1) % len(self.tabs)
+        return self.activate_tab(self.tabs[next_idx].tab_id)
+
+    def previous_tab(self) -> TabState | None:
+        """Activate the previous tab with wrap-around (Ctrl+Shift+Tab)."""
+        if not self.tabs or self.active_tab_id is None:
+            return None
+        idx = self._index_of(self.active_tab_id)
+        if idx is None:
+            return None
+        prev_idx = (idx - 1) % len(self.tabs)
+        return self.activate_tab(self.tabs[prev_idx].tab_id)
+
+    def reorder_tab(self, from_index: int, to_index: int) -> None:
+        """Move a tab from from_index to to_index while preserving active tab identity."""
+        count = len(self.tabs)
+        if not (0 <= from_index < count) or not (0 <= to_index < count):
+            raise IndexError(f"Tab indices out of range: {from_index} -> {to_index} (len={count})")
+        if from_index == to_index:
+            return
+        tab = self.tabs.pop(from_index)
+        self.tabs.insert(to_index, tab)
+
+    def reorder_tab_by_id(self, source_tab_id: str, target_tab_id: str) -> bool:
+        """Move source_tab_id to target_tab_id's position safely using stable tab IDs."""
+        src_idx = self._index_of(source_tab_id)
+        dst_idx = self._index_of(target_tab_id)
+        if src_idx is None or dst_idx is None:
+            return False
+        self.reorder_tab(src_idx, dst_idx)
+        return True
+
+    def toggle_preview_pane(self) -> bool:
+        """Toggle the optional Details/Preview pane and return the new visibility."""
+        self.preview_pane_visible = not self.preview_pane_visible
+        return self.preview_pane_visible
+
+    def begin_address_edit(self) -> None:
+        """Enter editable path mode for the active tab (Ctrl+L)."""
+        tab = self.active_tab
+        if tab is not None:
+            self.address_bar.begin_edit(tab.location)
+
+    def commit_address_edit(self, raw_text: str) -> Location | None:
+        """Parse user-entered path/URI and navigate the active tab, or record an error."""
+        tab = self.active_tab
+        if tab is None:
+            return None
+        try:
+            target = Location.from_uri(raw_text)
+        except ValueError as exc:
+            self.address_bar.fail_edit(str(exc))
+            return None
+        tab.navigate(target)
+        self.address_bar.cancel_edit()
+        return target
+
+    def cancel_address_edit(self) -> None:
+        """Escape editable path mode and return to breadcrumbs."""
+        self.address_bar.cancel_edit()
+
+    def _index_of(self, tab_id: str) -> int | None:
+        for idx, tab in enumerate(self.tabs):
+            if tab.tab_id == tab_id:
+                return idx
+        return None

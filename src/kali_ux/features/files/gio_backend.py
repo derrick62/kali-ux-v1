@@ -1,0 +1,911 @@
+"""Asynchronous GIO/GVfs backend for Kali UX Files (Phase 5).
+
+All directory enumeration runs asynchronously via GIO so the GTK3 main loop
+stays responsive. File contents are never read merely to list a directory.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from kali_ux.features.files.home import (
+    HomeDataProvider,
+    HomeSnapshot,
+    PinnedLocation,
+    RecentItem,
+    VolumeInfo,
+)
+from kali_ux.features.files.model import FileItem, Location, TabLoadState
+from kali_ux.features.files.operations import (
+    ConflictPolicy,
+    OperationProgress,
+    OperationResult,
+    OperationStatus,
+    unique_copy_name,
+)
+
+ENUMERATE_ATTRIBUTES = ",".join(
+    (
+        "standard::name",
+        "standard::type",
+        "standard::size",
+        "standard::content-type",
+        "standard::is-hidden",
+        "standard::is-symlink",
+        "time::modified",
+    )
+)
+ENUMERATE_CHUNK_SIZE = 100
+
+
+def _load_gio():
+    """Import GLib and Gio explicitly via PyGObject."""
+    try:
+        from gi.repository import Gio, GLib
+    except ImportError as exc:
+        raise RuntimeError(
+            "Kali UX Files needs PyGObject/GIO (python3-gi) for filesystem access."
+        ) from exc
+    return Gio, GLib
+
+
+@dataclass(frozen=True)
+class DirectoryLoadResult:
+    """Outcome of an asynchronous GIO directory enumeration."""
+
+    uri: str
+    state: TabLoadState
+    items: tuple[FileItem, ...] = ()
+    error_message: str | None = None
+    cancelled: bool = False
+
+
+@dataclass(frozen=True)
+class OpenFileResult:
+    """Outcome of opening a file with the desktop default application."""
+
+    uri: str
+    ok: bool
+    error_message: str | None = None
+
+
+def classify_gio_error(err: Exception, Gio=None) -> tuple[TabLoadState, str]:
+    """Map a GLib/GIO or OS error to a semantic TabLoadState and user message."""
+    if Gio is None:
+        try:
+            Gio, _ = _load_gio()
+        except RuntimeError:
+            Gio = None
+
+    code = getattr(err, "code", None)
+    message = getattr(err, "message", None) or str(err) or "Unable to open location."
+
+    if Gio is not None and code is not None:
+        if code == int(Gio.IOErrorEnum.CANCELLED):
+            return TabLoadState.IDLE, ""
+        if code == int(Gio.IOErrorEnum.PERMISSION_DENIED):
+            return TabLoadState.INACCESSIBLE, message
+        if code == int(Gio.IOErrorEnum.NOT_FOUND):
+            return TabLoadState.DISAPPEARED, message
+        if code == int(Gio.IOErrorEnum.NOT_DIRECTORY):
+            return TabLoadState.ERROR, message
+
+    if isinstance(err, PermissionError):
+        return TabLoadState.INACCESSIBLE, message
+    if isinstance(err, FileNotFoundError):
+        return TabLoadState.DISAPPEARED, message
+    return TabLoadState.ERROR, message
+
+
+def describe_mime_type(mime_type: str, *, is_dir: bool = False) -> str:
+    """Return a concise, human-friendly type label using GIO when available."""
+    if is_dir:
+        return "Folder"
+    try:
+        Gio, _ = _load_gio()
+        desc = Gio.content_type_get_description(mime_type)
+        if desc:
+            return str(desc)
+    except Exception:
+        pass
+    if "/" in mime_type:
+        return mime_type.split("/", 1)[1].upper()
+    return "File"
+
+
+def enumerate_directory_async(
+    uri: str,
+    *,
+    show_hidden: bool = False,
+    cancellable=None,
+    on_complete: Callable[[DirectoryLoadResult], None],
+):
+    """Enumerate a GIO directory asynchronously without blocking the UI thread.
+
+    Returns the ``Gio.Cancellable`` controlling this operation.
+    """
+    Gio, GLib = _load_gio()
+    cancel = cancellable or Gio.Cancellable()
+    gfile = Gio.File.new_for_uri(uri)
+    collected: list[FileItem] = []
+
+    def _finish_error(exc: Exception) -> None:
+        code = getattr(exc, "code", None)
+        if code == int(Gio.IOErrorEnum.CANCELLED) or cancel.is_cancelled():
+            on_complete(
+                DirectoryLoadResult(
+                    uri=uri,
+                    state=TabLoadState.IDLE,
+                    cancelled=True,
+                )
+            )
+            return
+        state, msg = classify_gio_error(exc, Gio=Gio)
+        on_complete(DirectoryLoadResult(uri=uri, state=state, error_message=msg))
+
+    def _on_next_files(enumerator, res) -> None:
+        try:
+            infos = enumerator.next_files_finish(res)
+        except GLib.Error as exc:
+            _finish_error(exc)
+            return
+
+        if cancel.is_cancelled():
+            on_complete(DirectoryLoadResult(uri=uri, state=TabLoadState.IDLE, cancelled=True))
+            return
+
+        if not infos:
+            try:
+                enumerator.close_async(GLib.PRIORITY_DEFAULT, None, None, None)
+            except Exception:
+                pass
+            collected.sort(key=lambda item: (not item.is_dir, item.name.lower()))
+            state = TabLoadState.EMPTY if not collected else TabLoadState.READY
+            on_complete(DirectoryLoadResult(uri=uri, state=state, items=tuple(collected)))
+            return
+
+        for info in infos:
+            name = info.get_name()
+            if not name:
+                continue
+            is_hidden = bool(info.get_is_hidden() or name.startswith("."))
+            if is_hidden and not show_hidden:
+                continue
+            file_type = info.get_file_type()
+            is_dir = file_type == Gio.FileType.DIRECTORY
+            is_symlink = bool(info.get_is_symlink())
+            size = 0 if is_dir else max(0, int(info.get_size()))
+            mime = info.get_content_type() or (
+                "inode/directory" if is_dir else "application/octet-stream"
+            )
+            mtime_val = info.get_attribute_uint64("time::modified")
+            modified_ts = float(mtime_val) if mtime_val else None
+            child = gfile.get_child(name)
+            collected.append(
+                FileItem(
+                    uri=child.get_uri(),
+                    name=name,
+                    is_dir=is_dir,
+                    size=size,
+                    modified_ts=modified_ts,
+                    mime_type=mime,
+                    is_hidden=is_hidden,
+                    is_symlink=is_symlink,
+                )
+            )
+
+        enumerator.next_files_async(
+            ENUMERATE_CHUNK_SIZE,
+            GLib.PRIORITY_DEFAULT,
+            cancel,
+            _on_next_files,
+        )
+
+    def _on_enumerated(source_file, res) -> None:
+        try:
+            enumerator = source_file.enumerate_children_finish(res)
+        except GLib.Error as exc:
+            _finish_error(exc)
+            return
+
+        if cancel.is_cancelled():
+            on_complete(DirectoryLoadResult(uri=uri, state=TabLoadState.IDLE, cancelled=True))
+            return
+
+        enumerator.next_files_async(
+            ENUMERATE_CHUNK_SIZE,
+            GLib.PRIORITY_DEFAULT,
+            cancel,
+            _on_next_files,
+        )
+
+    gfile.enumerate_children_async(
+        ENUMERATE_ATTRIBUTES,
+        Gio.FileQueryInfoFlags.NONE,
+        GLib.PRIORITY_DEFAULT,
+        cancel,
+        _on_enumerated,
+    )
+    return cancel
+
+
+def open_file_uri(uri: str) -> OpenFileResult:
+    """Open a file URI using the desktop's configured default application via GIO."""
+    try:
+        Gio, _GLib = _load_gio()
+        launched = Gio.AppInfo.launch_default_for_uri(uri, None)
+        if not launched:
+            return OpenFileResult(
+                uri=uri,
+                ok=False,
+                error_message="Desktop default application could not be launched.",
+            )
+        return OpenFileResult(uri=uri, ok=True)
+    except Exception as exc:
+        msg = getattr(exc, "message", None) or str(exc) or "No default application available."
+        return OpenFileResult(uri=uri, ok=False, error_message=msg)
+
+
+def watch_directory(
+    uri: str,
+    *,
+    on_changed: Callable[[], None],
+    on_deleted: Callable[[], None],
+):
+    """Attach a Gio.FileMonitor to watch a directory for external changes or removal.
+
+    Returns the monitor object (caller must call ``monitor.cancel()`` when done),
+    or None if monitoring is unavailable for this location.
+    """
+    try:
+        Gio, _ = _load_gio()
+        gfile = Gio.File.new_for_uri(uri)
+        monitor = gfile.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+    except Exception:
+        return None
+
+    def _handle(_monitor, file_obj, _other_file, event_type) -> None:
+        if event_type in (
+            Gio.FileMonitorEvent.DELETED,
+            Gio.FileMonitorEvent.UNMOUNTED,
+        ):
+            if file_obj is not None and file_obj.get_uri() == uri:
+                on_deleted()
+                return
+        if event_type in (
+            Gio.FileMonitorEvent.CREATED,
+            Gio.FileMonitorEvent.DELETED,
+            Gio.FileMonitorEvent.MOVED_IN,
+            Gio.FileMonitorEvent.MOVED_OUT,
+            Gio.FileMonitorEvent.RENAMED,
+            Gio.FileMonitorEvent.ATTRIBUTE_CHANGED,
+        ):
+            on_changed()
+
+    monitor.connect("changed", _handle)
+    return monitor
+
+
+def parse_recently_used_xbel(
+    xbel_path: Path | None = None,
+    *,
+    limit: int = 12,
+) -> tuple[list[RecentItem], bool]:
+    """Read GTK/GIO recent files from recently-used.xbel without custom tracking.
+
+    Returns ``(items, recent_available)``. Degrades cleanly when the file is
+    absent, empty, or unreadable.
+    """
+    path = xbel_path or Path(
+        os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
+    ) / "recently-used.xbel"
+    if not path.exists():
+        return [], False
+
+    try:
+        tree = ET.parse(path)
+        root = tree.getroot()
+    except (OSError, ET.ParseError):
+        return [], False
+
+    entries: list[RecentItem] = []
+    for elem in root.findall("bookmark"):
+        href = elem.attrib.get("href", "").strip()
+        if not href:
+            continue
+        parsed = urlparse(href)
+        if parsed.scheme == "file":
+            local_path = Path(unquote(parsed.path))
+            if not local_path.exists():
+                continue
+            name = local_path.name or str(local_path)
+        else:
+            name = unquote(parsed.path.rstrip("/").rsplit("/", 1)[-1]) or href
+
+        modified_raw = elem.attrib.get("modified") or elem.attrib.get("visited")
+        modified_ts: float | None = None
+        if modified_raw:
+            try:
+                modified_ts = datetime.fromisoformat(modified_raw.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                modified_ts = None
+
+        mime = "application/octet-stream"
+        for info in elem.iter():
+            if info.tag.endswith("mime-type") and "type" in info.attrib:
+                mime = info.attrib["type"]
+                break
+
+        entries.append(
+            RecentItem(
+                name=name,
+                uri=href,
+                mime_type=mime,
+                modified_ts=modified_ts,
+            )
+        )
+
+    entries.sort(key=lambda item: item.modified_ts or 0.0, reverse=True)
+    return entries[:limit], True
+
+
+def discover_gio_volumes() -> list[VolumeInfo]:
+    """Discover mounted volumes via GIO VolumeMonitor, always including File System (/)."""
+    volumes: list[VolumeInfo] = [
+        VolumeInfo(
+            name="File System (/)",
+            uri=Location.from_path("/").uri,
+            is_mounted=True,
+            can_eject=False,
+            icon_name="drive-harddisk",
+        )
+    ]
+    seen_uris = {volumes[0].uri}
+    try:
+        Gio, _ = _load_gio()
+        monitor = Gio.VolumeMonitor.get()
+        for mount in monitor.get_mounts():
+            root = mount.get_root()
+            uri = root.get_uri() if root is not None else None
+            if not uri or uri in seen_uris:
+                continue
+            seen_uris.add(uri)
+            volumes.append(
+                VolumeInfo(
+                    name=mount.get_name() or uri,
+                    uri=uri,
+                    is_mounted=True,
+                    can_eject=bool(mount.can_eject() or mount.can_unmount()),
+                    icon_name="drive-removable-media",
+                )
+            )
+    except Exception:
+        pass
+    return volumes
+
+
+class GioHomeDataProvider(HomeDataProvider):
+    """Real HomeDataProvider combining XDG pinned places, GTK/GIO recent files, and GIO mounts."""
+
+    def __init__(
+        self,
+        *,
+        pinned: list[PinnedLocation],
+        xbel_path: Path | None = None,
+    ) -> None:
+        self._pinned = list(pinned)
+        self._xbel_path = xbel_path
+
+    def load_snapshot(self) -> HomeSnapshot:
+        recent_items, recent_available = parse_recently_used_xbel(self._xbel_path)
+        volumes = discover_gio_volumes()
+        return HomeSnapshot(
+            pinned=tuple(self._pinned),
+            recent_files=tuple(recent_items),
+            volumes=tuple(volumes),
+            recent_available=recent_available,
+        )
+
+
+def _validate_entry_name(name: str) -> str | None:
+    cleaned = name.strip()
+    if not cleaned or "/" in cleaned or cleaned in (".", ".."):
+        return None
+    return cleaned
+
+
+def _is_same_or_descendant(src_file, dst_dir) -> bool:
+    """Return True if dst_dir is src_file itself or inside src_file."""
+    if src_file.equal(dst_dir):
+        return True
+    return bool(dst_dir.has_prefix(src_file))
+
+
+def _delete_tree_gio(gfile, cancellable, Gio) -> None:
+    """Recursively remove a destination directory when ConflictPolicy.REPLACE is explicitly chosen."""
+    ftype = gfile.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable)
+    if ftype == Gio.FileType.DIRECTORY:
+        enumerator = gfile.enumerate_children(
+            "standard::name",
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            cancellable,
+        )
+        try:
+            while True:
+                info = enumerator.next_file(cancellable)
+                if info is None:
+                    break
+                child = gfile.get_child(info.get_name())
+                _delete_tree_gio(child, cancellable, Gio)
+        finally:
+            enumerator.close(cancellable)
+    gfile.delete(cancellable)
+
+
+def _copy_recursive_gio(
+    src_file,
+    dst_file,
+    *,
+    cancellable,
+    Gio,
+    overwrite: bool,
+    on_bytes: Callable[[int, int], None] | None = None,
+) -> None:
+    """Copy a file, symlink, or directory tree via GIO with cancellation and progress."""
+    ftype = src_file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable)
+    if ftype == Gio.FileType.DIRECTORY:
+        if overwrite and dst_file.query_exists(cancellable):
+            _delete_tree_gio(dst_file, cancellable, Gio)
+        dst_file.make_directory(cancellable)
+        enumerator = src_file.enumerate_children(
+            "standard::name",
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            cancellable,
+        )
+        try:
+            while True:
+                info = enumerator.next_file(cancellable)
+                if info is None:
+                    break
+                name = info.get_name()
+                _copy_recursive_gio(
+                    src_file.get_child(name),
+                    dst_file.get_child(name),
+                    cancellable=cancellable,
+                    Gio=Gio,
+                    overwrite=overwrite,
+                    on_bytes=on_bytes,
+                )
+        finally:
+            enumerator.close(cancellable)
+        return
+
+    flags = Gio.FileCopyFlags.NOFOLLOW_SYMLINKS
+    if overwrite:
+        flags |= Gio.FileCopyFlags.OVERWRITE
+
+    def _progress_cb(current_bytes: int, total_bytes: int, _data=None) -> None:
+        if on_bytes is not None:
+            on_bytes(current_bytes, total_bytes)
+
+    src_file.copy(dst_file, flags, cancellable, _progress_cb if on_bytes else None, None)
+
+
+class GioFileOperationsBackend:
+    """Real GIO-backed file operations backend (Phase 6).
+
+    Never elevates privileges and always uses freedesktop Trash rather than
+    silently falling back to permanent deletion.
+    """
+
+    def list_directory(self, uri: str) -> list[FileItem]:
+        Gio, _ = _load_gio()
+        gfile = Gio.File.new_for_uri(uri)
+        enumerator = gfile.enumerate_children(
+            ENUMERATE_ATTRIBUTES,
+            Gio.FileQueryInfoFlags.NONE,
+            None,
+        )
+        items: list[FileItem] = []
+        try:
+            while True:
+                info = enumerator.next_file(None)
+                if info is None:
+                    break
+                name = info.get_name()
+                if not name:
+                    continue
+                is_dir = info.get_file_type() == Gio.FileType.DIRECTORY
+                size = 0 if is_dir else max(0, int(info.get_size()))
+                mime = info.get_content_type() or (
+                    "inode/directory" if is_dir else "application/octet-stream"
+                )
+                mtime = info.get_attribute_uint64("time::modified")
+                items.append(
+                    FileItem(
+                        uri=gfile.get_child(name).get_uri(),
+                        name=name,
+                        is_dir=is_dir,
+                        size=size,
+                        modified_ts=float(mtime) if mtime else None,
+                        mime_type=mime,
+                        is_hidden=bool(info.get_is_hidden() or name.startswith(".")),
+                        is_symlink=bool(info.get_is_symlink()),
+                    )
+                )
+        finally:
+            enumerator.close(None)
+        items.sort(key=lambda item: (not item.is_dir, item.name.lower()))
+        return items
+
+    def create_folder(self, parent_uri: str, name: str, *, cancellable=None) -> OperationResult:
+        cleaned = _validate_entry_name(name)
+        if cleaned is None:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Folder name is invalid.",
+            )
+        Gio, GLib = _load_gio()
+        parent = Gio.File.new_for_uri(parent_uri)
+        target = parent.get_child(cleaned)
+        try:
+            target.make_directory(cancellable)
+        except GLib.Error as exc:
+            if exc.code == int(Gio.IOErrorEnum.EXISTS):
+                return OperationResult(
+                    status=OperationStatus.CONFLICT,
+                    conflict_uris=(target.get_uri(),),
+                    error_message=f"'{cleaned}' already exists.",
+                )
+            if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                return OperationResult(status=OperationStatus.CANCELLED)
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Could not create folder.",
+            )
+        return OperationResult(
+            status=OperationStatus.COMPLETED,
+            affected_uris=(target.get_uri(),),
+        )
+
+    def rename(self, uri: str, new_name: str, *, cancellable=None) -> OperationResult:
+        cleaned = _validate_entry_name(new_name)
+        if cleaned is None:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="New name is invalid.",
+            )
+        Gio, GLib = _load_gio()
+        src = Gio.File.new_for_uri(uri)
+        parent = src.get_parent()
+        if parent is None:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Cannot rename a root location.",
+            )
+        target = parent.get_child(cleaned)
+        if not src.equal(target) and target.query_exists(cancellable):
+            return OperationResult(
+                status=OperationStatus.CONFLICT,
+                conflict_uris=(target.get_uri(),),
+                error_message=f"'{cleaned}' already exists.",
+            )
+        try:
+            renamed = src.set_display_name(cleaned, cancellable)
+        except GLib.Error as exc:
+            if exc.code == int(Gio.IOErrorEnum.EXISTS):
+                return OperationResult(
+                    status=OperationStatus.CONFLICT,
+                    conflict_uris=(target.get_uri(),),
+                    error_message=f"'{cleaned}' already exists.",
+                )
+            if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                return OperationResult(status=OperationStatus.CANCELLED)
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Could not rename item.",
+            )
+        return OperationResult(
+            status=OperationStatus.COMPLETED,
+            affected_uris=(renamed.get_uri(),),
+        )
+
+    def copy(
+        self,
+        source_uris: list[str],
+        dest_dir_uri: str,
+        *,
+        conflict: ConflictPolicy = ConflictPolicy.ASK,
+        cancellable=None,
+        on_progress: Callable[[OperationProgress], None] | None = None,
+    ) -> OperationResult:
+        return self._transfer(
+            source_uris,
+            dest_dir_uri,
+            move=False,
+            conflict=conflict,
+            cancellable=cancellable,
+            on_progress=on_progress,
+        )
+
+    def move(
+        self,
+        source_uris: list[str],
+        dest_dir_uri: str,
+        *,
+        conflict: ConflictPolicy = ConflictPolicy.ASK,
+        cancellable=None,
+        on_progress: Callable[[OperationProgress], None] | None = None,
+    ) -> OperationResult:
+        return self._transfer(
+            source_uris,
+            dest_dir_uri,
+            move=True,
+            conflict=conflict,
+            cancellable=cancellable,
+            on_progress=on_progress,
+        )
+
+    def move_to_trash(
+        self,
+        uris: list[str],
+        *,
+        cancellable=None,
+        on_progress: Callable[[OperationProgress], None] | None = None,
+    ) -> OperationResult:
+        if not uris:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="No items selected to move to Trash.",
+            )
+        Gio, GLib = _load_gio()
+        affected: list[str] = []
+        errors: list[str] = []
+        total = len(uris)
+
+        for idx, uri in enumerate(uris, start=1):
+            if cancellable is not None and cancellable.is_cancelled():
+                return OperationResult(
+                    status=OperationStatus.CANCELLED,
+                    affected_uris=tuple(affected),
+                )
+            gfile = Gio.File.new_for_uri(uri)
+            name = gfile.get_basename() or uri
+            if on_progress is not None:
+                on_progress(
+                    OperationProgress(
+                        operation="trash",
+                        current_index=idx,
+                        total_items=total,
+                        current_name=name,
+                    )
+                )
+            try:
+                gfile.trash(cancellable)
+                affected.append(uri)
+            except GLib.Error as exc:
+                if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                    return OperationResult(
+                        status=OperationStatus.CANCELLED,
+                        affected_uris=tuple(affected),
+                    )
+                errors.append(f"{name}: {exc.message}")
+
+        if errors and affected:
+            return OperationResult(
+                status=OperationStatus.PARTIAL,
+                affected_uris=tuple(affected),
+                error_message="; ".join(errors),
+            )
+        if errors:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="; ".join(errors),
+            )
+        return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+
+    def _transfer(
+        self,
+        source_uris: list[str],
+        dest_dir_uri: str,
+        *,
+        move: bool,
+        conflict: ConflictPolicy,
+        cancellable=None,
+        on_progress: Callable[[OperationProgress], None] | None = None,
+    ) -> OperationResult:
+        if not source_uris:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="No source items to transfer.",
+            )
+        Gio, GLib = _load_gio()
+        dst_dir = Gio.File.new_for_uri(dest_dir_uri)
+        if not dst_dir.query_exists(cancellable):
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Destination directory does not exist.",
+            )
+
+        op_label = "move" if move else "copy"
+        affected: list[str] = []
+        conflicts: list[str] = []
+        errors: list[str] = []
+        total = len(source_uris)
+
+        for idx, src_uri in enumerate(source_uris, start=1):
+            if cancellable is not None and cancellable.is_cancelled():
+                return OperationResult(
+                    status=OperationStatus.CANCELLED,
+                    affected_uris=tuple(affected),
+                )
+            src = Gio.File.new_for_uri(src_uri)
+            base_name = src.get_basename() or "item"
+            if on_progress is not None:
+                on_progress(
+                    OperationProgress(
+                        operation=op_label,
+                        current_index=idx,
+                        total_items=total,
+                        current_name=base_name,
+                    )
+                )
+
+            if _is_same_or_descendant(src, dst_dir):
+                errors.append(f"Cannot {op_label} '{base_name}' into itself.")
+                continue
+
+            src_type = src.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, cancellable)
+            is_dir = src_type == Gio.FileType.DIRECTORY
+            target = dst_dir.get_child(base_name)
+
+            if target.query_exists(cancellable):
+                if src.equal(target) and move:
+                    # Moving an item onto itself is a safe no-op.
+                    continue
+                if conflict == ConflictPolicy.ASK:
+                    conflicts.append(src_uri)
+                    continue
+                if conflict == ConflictPolicy.SKIP:
+                    continue
+                if conflict == ConflictPolicy.KEEP_BOTH:
+                    existing = self._existing_names(dst_dir, cancellable, Gio)
+                    new_name = unique_copy_name(base_name, existing, is_dir=is_dir)
+                    target = dst_dir.get_child(new_name)
+
+            overwrite = conflict == ConflictPolicy.REPLACE
+
+            def _bytes_cb(done: int, total_b: int, i=idx, n=base_name) -> None:
+                if on_progress is not None:
+                    on_progress(
+                        OperationProgress(
+                            operation=op_label,
+                            current_index=i,
+                            total_items=total,
+                            current_name=n,
+                            bytes_done=done,
+                            bytes_total=total_b,
+                        )
+                    )
+
+            try:
+                if move:
+                    flags = Gio.FileCopyFlags.NOFOLLOW_SYMLINKS
+                    if overwrite:
+                        flags |= Gio.FileCopyFlags.OVERWRITE
+                        if is_dir and target.query_exists(cancellable):
+                            _delete_tree_gio(target, cancellable, Gio)
+                    try:
+                        src.move(
+                            target,
+                            flags,
+                            cancellable,
+                            (lambda cur, tot, _d=None: _bytes_cb(cur, tot)) if on_progress else None,
+                            None,
+                        )
+                    except GLib.Error as move_err:
+                        if move_err.code == int(Gio.IOErrorEnum.WOULD_RECURSE):
+                            _copy_recursive_gio(
+                                src,
+                                target,
+                                cancellable=cancellable,
+                                Gio=Gio,
+                                overwrite=overwrite,
+                                on_bytes=_bytes_cb if on_progress else None,
+                            )
+                            _delete_tree_gio(src, cancellable, Gio)
+                        else:
+                            raise
+                else:
+                    _copy_recursive_gio(
+                        src,
+                        target,
+                        cancellable=cancellable,
+                        Gio=Gio,
+                        overwrite=overwrite,
+                        on_bytes=_bytes_cb if on_progress else None,
+                    )
+                affected.append(target.get_uri())
+            except GLib.Error as exc:
+                if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                    return OperationResult(
+                        status=OperationStatus.CANCELLED,
+                        affected_uris=tuple(affected),
+                    )
+                errors.append(f"{base_name}: {exc.message}")
+
+        if conflicts:
+            return OperationResult(
+                status=OperationStatus.CONFLICT,
+                affected_uris=tuple(affected),
+                conflict_uris=tuple(conflicts),
+                error_message="Destination already contains one or more items.",
+            )
+        if errors and affected:
+            return OperationResult(
+                status=OperationStatus.PARTIAL,
+                affected_uris=tuple(affected),
+                error_message="; ".join(errors),
+            )
+        if errors:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="; ".join(errors),
+            )
+        return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
+
+    @staticmethod
+    def _existing_names(dst_dir, cancellable, Gio) -> set[str]:
+        names: set[str] = set()
+        enumerator = dst_dir.enumerate_children(
+            "standard::name",
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            cancellable,
+        )
+        try:
+            while True:
+                info = enumerator.next_file(cancellable)
+                if info is None:
+                    break
+                name = info.get_name()
+                if name:
+                    names.add(name)
+        finally:
+            enumerator.close(cancellable)
+        return names
+
+
+def run_operation_async(
+    worker: Callable[[object, Callable[[OperationProgress], None]], OperationResult],
+    *,
+    on_progress: Callable[[OperationProgress], None] | None = None,
+    on_complete: Callable[[OperationResult], None],
+):
+    """Run a cancellable GIO file operation on a worker thread, marshaling callbacks to GLib."""
+    Gio, GLib = _load_gio()
+    cancellable = Gio.Cancellable()
+
+    def _dispatch_progress(prog: OperationProgress) -> None:
+        if on_progress is not None:
+            GLib.idle_add(lambda p=prog: (on_progress(p), False)[1])
+
+    def _thread_main() -> None:
+        try:
+            result = worker(cancellable, _dispatch_progress)
+        except Exception as exc:
+            result = OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=str(exc) or "File operation failed.",
+            )
+        GLib.idle_add(lambda r=result: (on_complete(r), False)[1])
+
+    thread = threading.Thread(target=_thread_main, daemon=True)
+    thread.start()
+    return cancellable

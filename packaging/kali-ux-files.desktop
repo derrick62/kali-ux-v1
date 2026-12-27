@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kali UX Files
+Comment=Windows 11-inspired file explorer for Kali Linux XFCE
+Exec=kali-ux files %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+StartupNotify=true
+StartupWMClass=kali-ux-files
