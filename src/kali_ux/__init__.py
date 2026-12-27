@@ -1,3 +1,3 @@
 """Kali UX desktop enhancement suite."""
 
-__version__ = "0.3.0b2"
+__version__ = "0.3.0b5"

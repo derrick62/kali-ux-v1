@@ -1,3 +1,42 @@
+kali-ux (0.3.0~b5-1) unstable; urgency=medium
+
+  * Removed the external "Open in <fallback>" entry from both the file
+    context menu and the More Options popover for a cleaner native menu.
+
+ -- Derick <derick62@users.noreply.github.com>  Sun, 27 Dec 2026 20:54:00 +0200
+
+kali-ux (0.3.0~b4-1) unstable; urgency=medium
+
+  * Fixed startup directory display race (deferred initial async load until
+    GTK3 window is mapped and avoided redundant content list rebuilds).
+  * Added side-opening submenus (Open With, New, Send To) with real full-color
+    application icons from Gio.AppInfo.
+  * Added native Archive support (Compress to .zip/.tar.gz/.tar.xz, Extract
+    Here, Extract To... with zip-slip and tarbomb protection).
+  * Added Make Link (symlinks), Run in Terminal for executables, and a tabbed
+    Properties dialog (General, Permissions with chmod +x, and async SHA-256/MD5
+    Checksums), tucking Open in Thunar into the overflow menu.
+
+ -- Derick <derick62@users.noreply.github.com>  Sun, 27 Dec 2026 20:52:00 +0200
+
+kali-ux (0.3.0~b3-1) unstable; urgency=medium
+
+  * Integrated Kali UX Files into the Control Center (Files page with Launch,
+    opt-in Default File Manager toggle with Thunar revert, opt-in Super+E
+    shortcut with revert, and Show Recent Files on Home preference).
+  * Refined mouse interaction (single-click select, double-click open,
+    cursor-anchored context menus, full-canvas Icon mode clicks, rubber-band
+    selection, and mouse Back/Forward thumb buttons).
+  * Added real themed MIME icons + async thumbnails, compact Icon mode grid
+    with Ctrl+Scroll zoom, clickable sort column headers, Open With...,
+    New Empty File, Duplicate, Open Terminal Here (F4), Trash view with
+    Restore/Empty, Shift+Delete confirmation, and Alt+Enter Properties.
+  * Upgraded built-in Transfer Card with percentage, bytes, speed, and ETA,
+    hardened window size/position persistence across Files & Control Center,
+    and added grouped checkboxes in the More Options and Sort popovers.
+
+ -- Derick <derick62@users.noreply.github.com>  Sun, 27 Dec 2026 20:32:00 +0200
+
 kali-ux (0.3.0~b2-1) unstable; urgency=medium
 
   * Added Kali UX Files (Windows 11-inspired GTK3/GIO file explorer) with

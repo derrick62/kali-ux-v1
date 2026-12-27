@@ -195,3 +195,34 @@ def test_transfer_progress_formatting_and_aligned_theme_css() -> None:
     assert ".files-listbox row:selected" in css
     assert ".files-flowbox flowboxchild:selected" in css
     assert "shade(@theme_bg_color, 0.94)" in css
+
+
+def test_create_file_duplicate_and_open_with_helpers(tmp_path: Path) -> None:
+    from kali_ux.features.files import list_apps_for_mime, open_file_with_app
+
+    backend = GioFileOperationsBackend()
+    dir_uri = Location.from_path(tmp_path).uri
+
+    created = backend.create_file(dir_uri, "hello.txt")
+    assert created.status == OperationStatus.COMPLETED
+    assert (tmp_path / "hello.txt").is_file()
+    assert backend.create_file(dir_uri, "hello.txt").status == OperationStatus.CONFLICT
+    assert backend.create_file(dir_uri, "bad/name.txt").status == OperationStatus.FAILED
+
+    controller = FilesShellController(model=FilesWindowModel(), ops_backend=backend)
+    controller.navigate_to(Location.from_path(tmp_path))
+    controller.model.active_tab.set_selection(list(created.affected_uris))  # type: ignore[union-attr]
+    dup = controller.duplicate_selected()
+    assert dup.status == OperationStatus.COMPLETED
+    assert (tmp_path / "hello (copy).txt").is_file()
+
+    # Open-with helper degrades cleanly for missing app IDs and returns AppChoice objects with icons.
+    from kali_ux.features.files import AppChoice, get_app_gicon
+
+    apps = list_apps_for_mime("text/plain")
+    assert isinstance(apps, list)
+    assert all(isinstance(a, AppChoice) for a in apps)
+    assert get_app_gicon("nonexistent-app-xyz.desktop") is None
+    missing = open_file_with_app(created.affected_uris[0], "nonexistent-app-xyz.desktop")
+    assert missing.ok is False
+    assert missing.error_message is not None

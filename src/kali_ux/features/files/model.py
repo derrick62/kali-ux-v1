@@ -189,6 +189,7 @@ class FileItem:
     is_symlink: bool = False
     is_broken_symlink: bool = False
     is_writable: bool = True
+    is_executable: bool = False
     symlink_target: str | None = None
 
 

@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from kali_ux.features.files.archives import (
+    ARCHIVE_SUFFIXES,
+    COMPRESS_FORMATS,
+    compress_items,
+    extract_archive,
+    is_archive_name,
+    strip_archive_suffix,
+)
 from kali_ux.features.files.fallback import (
     DEFAULT_FALLBACK_BINARY,
     DEFAULT_FALLBACK_DESKTOP_ID,
@@ -12,6 +20,7 @@ from kali_ux.features.files.fallback import (
     resolve_native_fallback,
 )
 from kali_ux.features.files.gio_backend import (
+    AppChoice,
     DirectoryLoadResult,
     GioFileOperationsBackend,
     GioHomeDataProvider,
@@ -21,10 +30,14 @@ from kali_ux.features.files.gio_backend import (
     discover_gio_volumes,
     eject_volume_async,
     enumerate_directory_async,
+    get_app_gicon,
+    list_apps_for_mime,
     open_file_uri,
+    open_file_with_app,
     open_terminal_at,
     parse_recently_used_xbel,
     resolve_mime_gicon,
+    run_file_in_terminal,
     run_operation_async,
     watch_directory,
 )
@@ -111,10 +124,13 @@ from kali_ux.features.files.operations import (
 )
 
 __all__ = [
+    "ARCHIVE_SUFFIXES",
     "ActionAvailability",
     "AddressBarMode",
     "AddressBarState",
+    "AppChoice",
     "BreadcrumbSegment",
+    "COMPRESS_FORMATS",
     "ClipboardMode",
     "ConflictPolicy",
     "DEFAULT_FALLBACK_BINARY",
@@ -158,6 +174,7 @@ __all__ = [
     "ViewMode",
     "VolumeInfo",
     "classify_gio_error",
+    "compress_items",
     "compute_action_availability",
     "decode_gnome_copied_files",
     "decode_uri_list",
@@ -168,6 +185,7 @@ __all__ = [
     "encode_gnome_copied_files",
     "encode_uri_list",
     "enumerate_directory_async",
+    "extract_archive",
     "filter_file_items",
     "find_type_ahead_index",
     "format_eta",
@@ -175,17 +193,21 @@ __all__ = [
     "format_transfer_summary",
     "format_unix_mode",
     "freedesktop_thumbnail_path",
+    "get_app_gicon",
     "get_default_file_manager",
     "get_super_e_binding",
     "gtk_bookmarks_path",
+    "is_archive_name",
     "is_kali_ux_default_file_manager",
     "is_previewable_text_mime",
     "is_same_folder_copy",
     "is_super_e_bound_to_files",
     "launch_files_detached",
     "launch_native_fallback",
+    "list_apps_for_mime",
     "load_gtk_bookmarks",
     "open_file_uri",
+    "open_file_with_app",
     "open_terminal_at",
     "parse_recently_used_xbel",
     "pin_location",
@@ -195,11 +217,13 @@ __all__ = [
     "resolve_drop_transfer",
     "resolve_mime_gicon",
     "resolve_native_fallback",
+    "run_file_in_terminal",
     "run_operation_async",
     "save_gtk_bookmarks",
     "set_default_file_manager",
     "set_super_e_shortcut",
     "sort_file_items",
+    "strip_archive_suffix",
     "summarize_selection",
     "unique_copy_name",
     "unpin_location",

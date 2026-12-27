@@ -45,6 +45,7 @@ ENUMERATE_ATTRIBUTES = ",".join(
         "standard::is-symlink",
         "standard::symlink-target",
         "access::can-write",
+        "access::can-execute",
         "time::modified",
     )
 )
@@ -210,6 +211,11 @@ def enumerate_directory_async(
                 if info.has_attribute("access::can-write")
                 else True
             )
+            can_exec = (
+                bool(info.get_attribute_boolean("access::can-execute"))
+                if (not is_dir and info.has_attribute("access::can-execute"))
+                else False
+            )
             size = 0 if is_dir else max(0, int(info.get_size()))
             mime = info.get_content_type() or (
                 "inode/directory" if is_dir else "application/octet-stream"
@@ -229,6 +235,7 @@ def enumerate_directory_async(
                     is_symlink=is_symlink,
                     is_broken_symlink=is_broken_symlink,
                     is_writable=can_write,
+                    is_executable=can_exec,
                     symlink_target=symlink_target,
                 )
             )
@@ -282,6 +289,84 @@ def open_file_uri(uri: str) -> OpenFileResult:
         return OpenFileResult(uri=uri, ok=True)
     except Exception as exc:
         msg = getattr(exc, "message", None) or str(exc) or "No default application available."
+        return OpenFileResult(uri=uri, ok=False, error_message=msg)
+
+
+@dataclass(frozen=True)
+class AppChoice:
+    """Installed desktop application entry with its real GIO icon."""
+
+    desktop_id: str
+    display_name: str
+    gicon: object | None = None
+
+
+def _load_desktop_app_info(desktop_id: str):
+    """Load a DesktopAppInfo using GioUnix when available (avoids PyGI deprecation)."""
+    try:
+        from gi.repository import GioUnix
+
+        return GioUnix.DesktopAppInfo.new(desktop_id)
+    except Exception:
+        Gio, _ = _load_gio()
+        return Gio.DesktopAppInfo.new(desktop_id)
+
+
+def get_app_gicon(desktop_id: str | None):
+    """Return the real Gio.Icon for a desktop ID, or None if unavailable."""
+    if not desktop_id:
+        return None
+    try:
+        info = _load_desktop_app_info(desktop_id)
+        return info.get_icon() if info is not None else None
+    except Exception:
+        return None
+
+
+def list_apps_for_mime(mime_type: str, *, limit: int = 10) -> list[AppChoice]:
+    """Return installed desktop applications with their real GIO icons for a MIME type."""
+    if not mime_type:
+        return []
+    try:
+        Gio, _ = _load_gio()
+        apps = Gio.AppInfo.get_all_for_type(mime_type)
+    except Exception:
+        return []
+    seen: set[str] = set()
+    result: list[AppChoice] = []
+    for app in apps:
+        app_id = app.get_id()
+        if not app_id or app_id in seen or app_id in ("kali-ux-files.desktop", "kali-ux.desktop"):
+            continue
+        seen.add(app_id)
+        name = app.get_display_name() or app.get_name() or app_id
+        gicon = app.get_icon()
+        result.append(AppChoice(desktop_id=str(app_id), display_name=str(name), gicon=gicon))
+        if len(result) >= limit:
+            break
+    return result
+
+
+def open_file_with_app(uri: str, desktop_id: str) -> OpenFileResult:
+    """Launch a file URI with a specific installed desktop application."""
+    try:
+        app_info = _load_desktop_app_info(desktop_id)
+        if app_info is None:
+            return OpenFileResult(
+                uri=uri,
+                ok=False,
+                error_message=f"Application '{desktop_id}' is not installed.",
+            )
+        launched = app_info.launch_uris([uri], None)
+        if not launched:
+            return OpenFileResult(
+                uri=uri,
+                ok=False,
+                error_message=f"Could not launch {app_info.get_display_name() or desktop_id}.",
+            )
+        return OpenFileResult(uri=uri, ok=True)
+    except Exception as exc:
+        msg = getattr(exc, "message", None) or str(exc) or "Could not launch application."
         return OpenFileResult(uri=uri, ok=False, error_message=msg)
 
 
@@ -658,6 +743,108 @@ class GioFileOperationsBackend:
         return OperationResult(
             status=OperationStatus.COMPLETED,
             affected_uris=(target.get_uri(),),
+        )
+
+    def create_symlink(
+        self,
+        target_uri: str,
+        dest_dir_uri: str,
+        *,
+        link_name: str | None = None,
+        cancellable=None,
+    ) -> OperationResult:
+        """Create a symbolic link inside dest_dir_uri pointing to target_uri."""
+        target_path = Location.from_uri(target_uri).posix_path
+        dest_path = Location.from_uri(dest_dir_uri).posix_path
+        if not target_path or not dest_path:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Symbolic links require local filesystem paths.",
+            )
+        Gio, GLib = _load_gio()
+        dst_dir = Gio.File.new_for_uri(dest_dir_uri)
+        existing = self._existing_names(dst_dir, cancellable, Gio)
+        base = link_name or f"Link to {Path(target_path).name}"
+        if base in existing:
+            base = unique_copy_name(base, existing, is_dir=True)
+        link_file = dst_dir.get_child(base)
+        try:
+            link_file.make_symbolic_link(target_path, cancellable)
+        except GLib.Error as exc:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Could not create symbolic link.",
+            )
+        return OperationResult(
+            status=OperationStatus.COMPLETED,
+            affected_uris=(link_file.get_uri(),),
+        )
+
+    def create_file(self, parent_uri: str, name: str, *, cancellable=None) -> OperationResult:
+        """Create a new empty file in parent_uri without overwriting existing entries."""
+        cleaned = _validate_entry_name(name)
+        if cleaned is None:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="File name is invalid.",
+            )
+        Gio, GLib = _load_gio()
+        parent = Gio.File.new_for_uri(parent_uri)
+        target = parent.get_child(cleaned)
+        try:
+            stream = target.create(Gio.FileCreateFlags.NONE, cancellable)
+            stream.close(cancellable)
+        except GLib.Error as exc:
+            if exc.code == int(Gio.IOErrorEnum.EXISTS):
+                return OperationResult(
+                    status=OperationStatus.CONFLICT,
+                    conflict_uris=(target.get_uri(),),
+                    error_message=f"'{cleaned}' already exists.",
+                )
+            if exc.code == int(Gio.IOErrorEnum.CANCELLED):
+                return OperationResult(status=OperationStatus.CANCELLED)
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Could not create file.",
+            )
+        return OperationResult(
+            status=OperationStatus.COMPLETED,
+            affected_uris=(target.get_uri(),),
+        )
+
+    def create_symlink(
+        self,
+        target_uri: str,
+        dest_dir_uri: str,
+        *,
+        link_name: str | None = None,
+        cancellable=None,
+    ) -> OperationResult:
+        """Create a symbolic link inside dest_dir_uri pointing to target_uri."""
+        target_path = Location.from_uri(target_uri).posix_path
+        dest_path = Location.from_uri(dest_dir_uri).posix_path
+        if not target_path or not dest_path:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Symbolic links require local filesystem paths.",
+            )
+        Gio, GLib = _load_gio()
+        dst_dir = Gio.File.new_for_uri(dest_dir_uri)
+        existing = self._existing_names(dst_dir, cancellable, Gio)
+        base = link_name or f"Link to {Path(target_path).name}"
+        if base in existing:
+            base = unique_copy_name(base, existing, is_dir=True)
+        link_file = dst_dir.get_child(base)
+        try:
+            link_file.make_symbolic_link(target_path, cancellable)
+        except GLib.Error as exc:
+            return OperationResult(
+                status=OperationStatus.FAILED,
+                error_message=exc.message or "Could not create symbolic link.",
+            )
+        return OperationResult(
+            status=OperationStatus.COMPLETED,
+            affected_uris=(link_file.get_uri(),),
         )
 
     def rename(self, uri: str, new_name: str, *, cancellable=None) -> OperationResult:
@@ -1270,6 +1457,35 @@ class GioFileOperationsBackend:
         finally:
             enumerator.close(cancellable)
         return names
+
+
+def run_file_in_terminal(uri: str) -> tuple[bool, str | None]:
+    """Execute an executable script or binary in the user's terminal emulator."""
+    path = Location.from_uri(uri).posix_path
+    if not path or not os.path.isfile(path):
+        return False, "File is not a local executable."
+    cwd = str(Path(path).parent)
+    candidates = (
+        ("xfce4-terminal", ["--working-directory", cwd, "--hold", "-e", path]),
+        ("qterminal", ["--workdir", cwd, "-e", path]),
+        ("x-terminal-emulator", ["-e", path]),
+        ("xterm", ["-hold", "-e", path]),
+    )
+    for binary, args in candidates:
+        exe = shutil.which(binary)
+        if exe:
+            try:
+                subprocess.Popen(
+                    [exe, *args],
+                    cwd=cwd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return True, None
+            except OSError as exc:
+                return False, str(exc)
+    return False, "No supported terminal emulator found."
 
 
 def open_terminal_at(uri: str) -> tuple[bool, str | None]:
