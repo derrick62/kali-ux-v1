@@ -43,7 +43,7 @@ python3 -m compileall -q src tests
 PYTHONPATH=src python3 -m pytest -q
 ```
 
-**Current `0.4.0` baseline:** **171 passed, 0 failed**.
+**Current `0.4.0` baseline:** **173 passed, 0 failed**.
 
 ## 4. Manual acceptance checklist
 

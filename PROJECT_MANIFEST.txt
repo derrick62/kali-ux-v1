@@ -4,6 +4,6 @@ Core: XDG configuration/path handling, atomic private config writes, static feat
 UI: Modernized GTK3 Control Center (SwipeSwitch, Snap Assist, Files, Diagnostics, About) with remembered window size and position.
 Features: SwipeSwitch (3- and 4-finger touchpad gestures with shared gesture input/action routing/conflict scan), Task View, Window Peek, Snap Assist (top-center Snap Bar, edge-drop watcher, Super+Z Snap Layouts, Super+Arrow native tiling), and Kali UX Files (Windows 11-inspired GTK3/GIO tabbed file explorer with live search, rubber-band multi-selection, drag-and-drop, X11 clipboard interop, async Transfer Card, native archives, side-opening Open With & Set Default App, 3-tab Properties, and opt-in Super+E with Thunar fallback).
 
-Verification: 171 passed, 0 failed; Python compilation and native Debian .deb build (dist/kali-ux_0.4.0_all.deb) passed.
+Verification: 173 passed, 0 failed; Python compilation and native Debian .deb build (dist/kali-ux_0.4.0_all.deb) passed.
 
 Packaging: Native Debian package built via ./scripts/build-deb.sh with SHA-256 checksums in dist/SHA256SUMS.txt. Autostart, default file manager, and XFCE shortcuts are strictly opt-in.

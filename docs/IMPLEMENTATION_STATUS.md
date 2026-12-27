@@ -22,6 +22,6 @@
 
 ## Verification
 
-- **Pytest:** **171 passed, 0 failed** (`PYTHONPATH=src python3 -m pytest -q`).
+- **Pytest:** **173 passed, 0 failed** (`PYTHONPATH=src python3 -m pytest -q`).
 - **Bytecode compilation:** `python3 -m compileall -q src tests` passed.
 - **Debian `.deb` build:** `./scripts/build-deb.sh` passed (`dist/kali-ux_0.4.0_all.deb`, hash in `dist/SHA256SUMS.txt`).

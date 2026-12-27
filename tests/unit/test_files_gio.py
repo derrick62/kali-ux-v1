@@ -206,3 +206,97 @@ def test_parse_recently_used_xbel_and_volumes(tmp_path: Path) -> None:
     volumes = discover_gio_volumes()
     assert any(v.uri == "file:///" for v in volumes)
     assert describe_mime_type("inode/directory", is_dir=True) == "Folder"
+
+
+def test_open_files_uris_groups_songs_into_single_app_launch(monkeypatch) -> None:
+    """Multiple audio files sharing a default player launch together in one playlist call."""
+    from kali_ux.features.files import gio_backend
+
+    launched_batches: list[tuple[str, list[str]]] = []
+
+    class FakeApp:
+        def __init__(self, app_id: str) -> None:
+            self._id = app_id
+
+        def get_id(self) -> str:
+            return self._id
+
+        def get_display_name(self) -> str:
+            return self._id
+
+        def launch_uris(self, uris: list[str], _ctx) -> bool:
+            launched_batches.append((self._id, list(uris)))
+            return True
+
+    vlc = FakeApp("vlc.desktop")
+    evince = FakeApp("evince.desktop")
+
+    class FakeAppInfo:
+        @staticmethod
+        def get_default_for_type(mime: str, _must_support_uris: bool):
+            if mime.startswith("audio/"):
+                return vlc
+            if mime == "application/pdf":
+                return evince
+            return None
+
+    class FakeGio:
+        AppInfo = FakeAppInfo
+
+        @staticmethod
+        def content_type_guess(uri: str, _data):
+            return ("audio/mpeg", False) if uri.endswith(".mp3") else ("", True)
+
+    monkeypatch.setattr(gio_backend, "_load_gio", lambda: (FakeGio, None))
+
+    results = gio_backend.open_files_uris(
+        [
+            ("file:///music/track1.mp3", "audio/mpeg"),
+            ("file:///music/track2.flac", "audio/flac"),
+            ("file:///docs/notes.pdf", "application/pdf"),
+            ("file:///music/track3.mp3", ""),
+        ]
+    )
+    assert all(r.ok for r in results)
+    assert [r.uri for r in results] == [
+        "file:///music/track1.mp3",
+        "file:///music/track2.flac",
+        "file:///docs/notes.pdf",
+        "file:///music/track3.mp3",
+    ]
+    assert launched_batches == [
+        (
+            "vlc.desktop",
+            [
+                "file:///music/track1.mp3",
+                "file:///music/track2.flac",
+                "file:///music/track3.mp3",
+            ],
+        ),
+        ("evince.desktop", ["file:///docs/notes.pdf"]),
+    ]
+
+
+def test_open_files_with_app_passes_all_uris_together(monkeypatch) -> None:
+    """Open With on multiple selected files passes every URI in one launch_uris call."""
+    from kali_ux.features.files import gio_backend
+
+    received: list[list[str]] = []
+
+    class FakeApp:
+        def get_display_name(self) -> str:
+            return "VLC"
+
+        def launch_uris(self, uris: list[str], _ctx) -> bool:
+            received.append(list(uris))
+            return True
+
+    monkeypatch.setattr(gio_backend, "_load_desktop_app_info", lambda _id: FakeApp())
+
+    res = gio_backend.open_files_with_app(
+        ["file:///music/a.mp3", "file:///music/b.mp3", "file:///music/c.mp3"],
+        "vlc.desktop",
+    )
+    assert res.ok is True
+    assert received == [["file:///music/a.mp3", "file:///music/b.mp3", "file:///music/c.mp3"]]
+

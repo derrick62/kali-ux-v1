@@ -4,7 +4,7 @@
 **Tag:** `v0.4.0`  
 **Package:** `kali-ux_0.4.0_all.deb`  
 **Target Platform:** Kali Linux / Debian / Ubuntu (X11 + XFCE)  
-**Automated Verification:** 171 unit & GIO tests passing
+**Automated Verification:** 173 unit & GIO tests passing
 
 ---
 
@@ -67,6 +67,6 @@ kali-ux gui
 ## Checksums (`dist/SHA256SUMS.txt`)
 
 ```text
-f9de1e94850d353374f2b6343012580e111148433495c4ce174e2f2875443b94  kali-ux_0.4.0_all.deb
+0909f153903bc4f5033fbbcf3a34105360e13544495b25d2aab3213b6463a2cc  kali-ux_0.4.0_all.deb
 ce6c4f99e73c88240e00b891eb75c78f03f69311f881088851623aeb6a7093fe  kali-ux_0.3.0~b1_all.deb
 ```

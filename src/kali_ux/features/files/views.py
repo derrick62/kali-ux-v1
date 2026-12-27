@@ -44,6 +44,8 @@ from kali_ux.features.files.gio_backend import (
     list_apps_for_mime,
     open_file_uri,
     open_file_with_app,
+    open_files_uris,
+    open_files_with_app,
     open_terminal_at,
     resolve_mime_gicon,
     run_file_in_terminal,
@@ -641,6 +643,7 @@ class FilesShellController:
         )
         self._async_loader = async_loader
         self._file_opener = file_opener or open_file_uri
+        self._custom_file_opener = file_opener is not None
         self.ops_backend: FileOperationsBackend = ops_backend or GioFileOperationsBackend()
         self.metadata_provider: MetadataProvider = metadata_provider or GioMetadataProvider()
         self.fallback_target: FallbackTarget | None = (
@@ -765,7 +768,11 @@ class FilesShellController:
 
     def open_file_with(self, uri: str, desktop_id: str) -> OpenFileResult:
         """Open a file URI using a specific installed desktop application."""
-        result = open_file_with_app(uri, desktop_id)
+        return self.open_files_with([uri], desktop_id)
+
+    def open_files_with(self, uris: Sequence[str], desktop_id: str) -> OpenFileResult:
+        """Open one or more file URIs together using a specific desktop application."""
+        result = open_files_with_app(uris, desktop_id)
         self.transient_error = None if result.ok else (
             result.error_message or "Could not launch selected application."
         )
@@ -1812,6 +1819,27 @@ class FilesShellController:
         )
         self._notify()
         return result
+
+    def open_files(self, items: Sequence[FileItem]) -> list[OpenFileResult]:
+        """Open one or more files, batching URIs by default app (e.g. playlists in media players)."""
+        item_list = list(items)
+        if not item_list:
+            return []
+        if len(item_list) == 1:
+            return [self.open_file(item_list[0].uri)]
+        if self._custom_file_opener:
+            results = [self._file_opener(it.uri) for it in item_list]
+        else:
+            results = open_files_uris([(it.uri, it.mime_type) for it in item_list])
+        failed = [r for r in results if not r.ok]
+        if failed:
+            self.transient_error = (
+                failed[0].error_message or f"Could not open {len(failed)} item(s)."
+            )
+        else:
+            self.transient_error = None
+        self._notify()
+        return results
 
     def clear_transient_error(self) -> None:
         self.transient_error = None
@@ -3706,7 +3734,17 @@ class FilesWindowShell:
                 sensitive=avail.can_permanent_delete,
             )
         else:
-            if item.is_dir:
+            selected_now = tab.selected_items() if tab is not None else []
+            multi_selected = len(selected_now) > 1
+            selected_files = [it for it in selected_now if not it.is_dir]
+            if multi_selected:
+                _add_row(
+                    f"Open ({len(selected_now)} items)",
+                    self._activate_selected_items,
+                    icon="document-open-symbolic",
+                    accel="Enter",
+                )
+            elif item.is_dir:
                 _add_row(
                     "Open",
                     lambda i=item: self._navigate_to(Location.from_uri(i.uri)),
@@ -3739,7 +3777,7 @@ class FilesWindowShell:
             else:
                 _add_row(
                     "Open",
-                    lambda i=item: self.controller.open_file(i.uri),
+                    lambda i=item: self._open_or_choose_app(i),
                     icon="document-open-symbolic",
                     accel="Enter",
                 )
@@ -3749,14 +3787,19 @@ class FilesWindowShell:
                         lambda i=item: self.controller.run_in_terminal(i.uri),
                         icon="utilities-terminal-symbolic",
                     )
-                apps = list_apps_for_mime(item.mime_type)
-                default_app = get_default_app_for_mime(item.mime_type)
+
+            if (not multi_selected and not item.is_dir) or (multi_selected and selected_files):
+                primary_file = item if not item.is_dir else selected_files[0]
+                target_uris = [it.uri for it in selected_files] if multi_selected else [primary_file.uri]
+                apps = list_apps_for_mime(primary_file.mime_type)
+                default_app = get_default_app_for_mime(primary_file.mime_type)
                 default_id = default_app.desktop_id if default_app is not None else None
 
                 def _build_open_with_submenu(
                     sub_box,
                     choices=apps,
-                    target=item,
+                    target=primary_file,
+                    uris_batch=target_uris,
                     def_id=default_id,
                 ) -> None:
                     for app in choices:
@@ -3770,10 +3813,10 @@ class FilesWindowShell:
                                 lbl,
                                 icon_name="application-x-executable",
                                 gicon=app.gicon,
-                                on_click=lambda u=target.uri, aid=app.desktop_id: (
+                                on_click=lambda ub=uris_batch, aid=app.desktop_id: (
                                     _close_active_sub(),
                                     pop.popdown(),
-                                    self.controller.open_file_with(u, aid),
+                                    self.controller.open_files_with(ub, aid),
                                 ),
                             ),
                             False,
@@ -3791,10 +3834,10 @@ class FilesWindowShell:
                         self._make_menu_row(
                             "Choose Another Application…",
                             icon_name="preferences-desktop-default-applications-symbolic",
-                            on_click=lambda t=target: (
+                            on_click=lambda t=target, ub=uris_batch: (
                                 _close_active_sub(),
                                 pop.popdown(),
-                                self._show_open_with_dialog(t),
+                                self._show_open_with_dialog(t, uris=ub),
                             ),
                         ),
                         False,
@@ -4998,6 +5041,7 @@ class FilesWindowShell:
         item: FileItem,
         *,
         set_default_only: bool = False,
+        uris: Sequence[str] | None = None,
     ) -> str | None:
         """Show a searchable dialog to choose an app and optionally set it as default."""
         Gtk = self._Gtk
@@ -5102,13 +5146,40 @@ class FilesWindowShell:
         if make_default:
             self.controller.set_default_app(item.mime_type, chosen_app.desktop_id)
         if not set_default_only:
-            self.controller.open_file_with(item.uri, chosen_app.desktop_id)
+            target_uris = list(uris) if uris else [item.uri]
+            self.controller.open_files_with(target_uris, chosen_app.desktop_id)
         return chosen_app.display_name
 
     def _open_or_choose_app(self, item: FileItem) -> None:
         res = self.controller.open_file(item.uri)
         if not res.ok:
             self._show_open_with_dialog(item)
+
+    def _activate_selected_items(self) -> bool:
+        """Open all selected items (like Thunar on Enter): batch files by default app, open multiple folders in tabs."""
+        tab = self.model.active_tab
+        if tab is None or tab.location.uri == HOME_URI:
+            return False
+        selected = tab.selected_items()
+        if not selected:
+            return False
+        if len(selected) == 1:
+            only = selected[0]
+            if only.is_dir:
+                self._navigate_to(Location.from_uri(only.uri))
+            else:
+                self._open_or_choose_app(only)
+            return True
+
+        dirs = [it for it in selected if it.is_dir]
+        files = [it for it in selected if not it.is_dir]
+        if files:
+            results = self.controller.open_files(files)
+            if results and all(not r.ok for r in results):
+                self._show_open_with_dialog(files[0], uris=[f.uri for f in files])
+        for folder in dirs:
+            self._new_tab(Location.from_uri(folder.uri), activate=False)
+        return True
 
     def _prompt_new_folder(self) -> None:
         if not self.controller.action_availability().can_create_folder:
@@ -5364,6 +5435,9 @@ class FilesWindowShell:
                 else:
                     self.controller.toggle_preview_pane()
                 return True
+            if not ctrl and not alt and not shift and key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                if self._activate_selected_items():
+                    return True
             if alt and key in (Gdk.KEY_p, Gdk.KEY_P):
                 self.controller.toggle_preview_pane()
                 return True

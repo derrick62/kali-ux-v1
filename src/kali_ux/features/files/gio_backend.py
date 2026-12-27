@@ -292,6 +292,71 @@ def open_file_uri(uri: str) -> OpenFileResult:
         return OpenFileResult(uri=uri, ok=False, error_message=msg)
 
 
+def open_files_uris(items: Sequence[tuple[str, str]]) -> list[OpenFileResult]:
+    """Open multiple ``(uri, mime_type)`` files, grouping URIs by their default application.
+
+    Grouping by default ``Gio.AppInfo`` and invoking ``launch_uris(batch, None)``
+    matches Thunar's behavior so media players (VLC, Parole, Audacious, mpv, etc.)
+    receive all selected songs together as one playlist instead of replacing each other.
+    """
+    entries = [(uri, mime) for uri, mime in items if uri]
+    if not entries:
+        return []
+    if len(entries) == 1:
+        return [open_file_uri(entries[0][0])]
+
+    try:
+        Gio, _GLib = _load_gio()
+    except Exception:
+        return [open_file_uri(uri) for uri, _mime in entries]
+
+    grouped: dict[str, tuple[object, list[str]]] = {}
+    group_order: list[str] = []
+    fallback_uris: list[str] = []
+
+    for uri, mime in entries:
+        eff_mime = mime
+        if not eff_mime:
+            try:
+                guessed, _uncertain = Gio.content_type_guess(uri, None)
+                eff_mime = str(guessed or "")
+            except Exception:
+                eff_mime = ""
+        app = None
+        if eff_mime:
+            try:
+                app = Gio.AppInfo.get_default_for_type(eff_mime, False)
+            except Exception:
+                app = None
+        app_id = app.get_id() if app is not None else None
+        if app is not None and app_id:
+            if app_id not in grouped:
+                grouped[app_id] = (app, [])
+                group_order.append(app_id)
+            grouped[app_id][1].append(uri)
+        else:
+            fallback_uris.append(uri)
+
+    results_by_uri: dict[str, OpenFileResult] = {}
+    for app_id in group_order:
+        app, batch = grouped[app_id]
+        try:
+            launched = app.launch_uris(batch, None)
+            if launched:
+                for uri in batch:
+                    results_by_uri[uri] = OpenFileResult(uri=uri, ok=True)
+                continue
+        except Exception:
+            pass
+        for uri in batch:
+            results_by_uri[uri] = open_file_uri(uri)
+
+    for uri in fallback_uris:
+        results_by_uri[uri] = open_file_uri(uri)
+
+    return [results_by_uri[uri] for uri, _mime in entries]
+
+
 @dataclass(frozen=True)
 class AppChoice:
     """Installed desktop application entry with its real GIO icon."""
@@ -410,27 +475,36 @@ def set_default_app_for_mime(mime_type: str, desktop_id: str) -> tuple[bool, str
         return False, msg
 
 
-def open_file_with_app(uri: str, desktop_id: str) -> OpenFileResult:
-    """Launch a file URI with a specific installed desktop application."""
+def open_files_with_app(uris: Sequence[str], desktop_id: str) -> OpenFileResult:
+    """Launch one or more file URIs together with a specific installed desktop application."""
+    uri_list = [u for u in uris if u]
+    first_uri = uri_list[0] if uri_list else ""
+    if not uri_list:
+        return OpenFileResult(uri="", ok=False, error_message="No files selected.")
     try:
         app_info = _load_desktop_app_info(desktop_id)
         if app_info is None:
             return OpenFileResult(
-                uri=uri,
+                uri=first_uri,
                 ok=False,
                 error_message=f"Application '{desktop_id}' is not installed.",
             )
-        launched = app_info.launch_uris([uri], None)
+        launched = app_info.launch_uris(uri_list, None)
         if not launched:
             return OpenFileResult(
-                uri=uri,
+                uri=first_uri,
                 ok=False,
                 error_message=f"Could not launch {app_info.get_display_name() or desktop_id}.",
             )
-        return OpenFileResult(uri=uri, ok=True)
+        return OpenFileResult(uri=first_uri, ok=True)
     except Exception as exc:
         msg = getattr(exc, "message", None) or str(exc) or "Could not launch application."
-        return OpenFileResult(uri=uri, ok=False, error_message=msg)
+        return OpenFileResult(uri=first_uri, ok=False, error_message=msg)
+
+
+def open_file_with_app(uri: str, desktop_id: str) -> OpenFileResult:
+    """Launch a file URI with a specific installed desktop application."""
+    return open_files_with_app([uri], desktop_id)
 
 
 def watch_directory(
