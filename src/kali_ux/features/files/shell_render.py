@@ -309,6 +309,7 @@ class FilesRenderMixin:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.pack_start(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU), False, False, 0)
         lbl = Gtk.Label(label=label, xalign=0.0)
+        lbl.set_ellipsize(self._Pango.EllipsizeMode.END)
         row.pack_start(lbl, True, True, 0)
         btn.add(row)
         btn.connect("clicked", lambda _w, u=uri: self._navigate_to(Location.from_uri(u)))
@@ -706,7 +707,9 @@ class FilesRenderMixin:
                 False,
                 0,
             )
-            box.pack_start(Gtk.Label(label=place.label, xalign=0.0), True, True, 0)
+            place_lbl = Gtk.Label(label=place.label, xalign=0.0)
+            place_lbl.set_ellipsize(self._Pango.EllipsizeMode.END)
+            box.pack_start(place_lbl, True, True, 0)
             card_btn.add(box)
             card_btn.connect(
                 "clicked",
@@ -749,7 +752,9 @@ class FilesRenderMixin:
                         False,
                         0,
                     )
-                    row.pack_start(Gtk.Label(label=rec.name, xalign=0.0), True, True, 0)
+                    rec_lbl = Gtk.Label(label=rec.name, xalign=0.0)
+                    rec_lbl.set_ellipsize(self._Pango.EllipsizeMode.END)
+                    row.pack_start(rec_lbl, True, True, 0)
                     rec_btn.add(row)
                     rec_btn.connect("clicked", lambda _w, u=rec.uri: self.controller.open_file(u))
                     recent_box.pack_start(rec_btn, False, False, 0)

@@ -13,7 +13,7 @@
     <a href="#documentation">Documentation</a>
   </p>
   <p>
-    <code>v0.4.0</code> &middot;
+    <code>v0.4.1</code> &middot;
     <code>Kali Linux / Debian (X11 + XFCE)</code> &middot;
     <code>GTK 3 &amp; GIO</code> &middot;
     <code>MIT License</code>
@@ -65,10 +65,10 @@ Fluid multi-finger touchpad navigation powered by `libinput`:
 
 ### Install from the `.deb` package (Recommended)
 
-Download `kali-ux_0.4.0_all.deb` from Releases (or build locally with `./scripts/build-deb.sh`) and install with `apt`:
+Download `kali-ux_0.4.1_all.deb` from Releases (or build locally with `./scripts/build-deb.sh`) and install with `apt`:
 
 ```bash
-sudo apt install ./dist/kali-ux_0.4.0_all.deb
+sudo apt install ./dist/kali-ux_0.4.1_all.deb
 ```
 
 ### Quick Start

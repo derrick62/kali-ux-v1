@@ -1,3 +1,15 @@
+kali-ux (0.4.1) unstable; urgency=medium
+
+  * Refactored Files, App Shell & UI, and Snap Assist into focused,
+    maintainable submodules with clean separation of concerns and zero
+    behavioral regressions.
+  * Made Kali UX Files window freely resizable (enabled window resizing,
+    added shrinkable wrappers for breadcrumbs and command bar, ellipsized
+    sidebar/Home/status/banner labels, enabled Paned shrinking, and lowered
+    minimum window dimensions to 480x360).
+
+ -- Derick <derick62@users.noreply.github.com>  Mon, 28 Dec 2026 09:20:00 +0200
+
 kali-ux (0.4.0) unstable; urgency=medium
 
   * New baseline release integrating Kali UX Files (Windows 11-inspired

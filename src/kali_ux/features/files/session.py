@@ -13,8 +13,8 @@ from kali_ux.features.files.model import FileItem, FilesWindowModel, IconZoom, L
 
 DEFAULT_FILES_WIDTH = 1020
 DEFAULT_FILES_HEIGHT = 660
-MIN_FILES_WIDTH = 720
-MIN_FILES_HEIGHT = 460
+MIN_FILES_WIDTH = 480
+MIN_FILES_HEIGHT = 360
 TAB_DRAG_MIME = "application/x-kali-ux-files-tab"
 URI_LIST_MIME = "text/uri-list"
 GNOME_COPIED_FILES_MIME = "x-special/gnome-copied-files"

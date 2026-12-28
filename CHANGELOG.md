@@ -105,3 +105,17 @@ Live physical touchpad input/permissions, multi-monitor geometry, compositor edg
 
 - **Automated tests:** `171 passed` (`python3 -m compileall -q src tests && PYTHONPATH=src python3 -m pytest -q`) and full Debian package build test pass.
 - **Packages in `dist/`:** `kali-ux_0.4.0_all.deb` (new baseline; `kali-ux_0.3.0~b1_all.deb` preserved) with verified `dist/SHA256SUMS.txt`.
+
+## 0.4.1 — Architecture Refactor & Resizable Kali UX Files
+
+**Release Date:** 2026-12-28 · **Package:** `dist/kali-ux_0.4.1_all.deb` · **Automated tests:** `173 passed`
+
+### Highlights
+
+- **System-wide Modular Refactor:** Decomposed oversized modules across **Files** (`views.py`, `gio_backend.py`, `operations.py`), **App Shell & UI** (`ui/app.py`), and **Snap Assist** (`snap_assist/overlay.py`) into focused, cohesive submodules while preserving all public APIs, lazy GTK loading, and runtime behavior.
+- **Resizable Kali UX Files Window:** Enabled free window resizing down to `480×360` by explicitly enabling resizability, wrapping breadcrumbs and the command bar in shrinkable `Gtk.ScrolledWindow` (`PolicyType.EXTERNAL`) containers, disabling homogeneous `Gtk.Stack` sizing, enabling `Gtk.Paned` shrinking, and ellipsizing sidebar, Home, status, error, and transfer labels.
+
+### Verification & Artifacts
+
+- **Automated tests:** `173 passed` (`python3 -m compileall -q src tests && PYTHONPATH=src python3 -m pytest -q`) and full Debian package build pass.
+- **Packages in `dist/`:** `kali-ux_0.4.1_all.deb` built with updated `dist/SHA256SUMS.txt`.

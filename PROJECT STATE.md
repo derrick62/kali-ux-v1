@@ -3,7 +3,7 @@
 > **This file is the control document.** Every development session begins by reading it and ends by updating it.
 > If anything in this file conflicts with another document, this file is authoritative for *current position*;
 > the product specification and architecture docs are authoritative for *intent*.
-> Last updated: 2026-12-27
+> Last updated: 2026-12-28
 
 ---
 
@@ -13,10 +13,10 @@
 |---|---|
 | Product | Kali UX — modular desktop-experience suite for Kali Linux |
 | Repository | `derrick62/kali-ux-v1` |
-| Current version | `0.4.0` |
+| Current version | `0.4.1` |
 | Platform contract | Kali Linux / Debian / Ubuntu · XFCE · `xfwm4` · X11 · Python 3.10+ · GTK3/PyGObject/GIO |
 | Automated test suite | **173 passed, 0 failed** (`PYTHONPATH=src python3 -m pytest -q`) |
-| Distribution package | Native `.deb` (`dist/kali-ux_0.4.0_all.deb`; prior baseline `dist/kali-ux_0.3.0~b1_all.deb` retained) |
+| Distribution package | Native `.deb` (`dist/kali-ux_0.4.1_all.deb`; prior baselines retained) |
 
 ---
 
@@ -73,7 +73,6 @@ src/kali_ux/
 
 ## 5. Session handover checkpoint
 
-- **Version:** `0.4.0` (`dist/kali-ux_0.4.0_all.deb` built; `dist/kali-ux_0.3.0~b1_all.deb` preserved; `dist/SHA256SUMS.txt` updated).
-- **Release notes:** `docs/RELEASE_NOTES_v0.4.0.md` prepared for tag `v0.4.0`.
+- **Version:** `0.4.1` (`dist/kali-ux_0.4.1_all.deb` built; `dist/SHA256SUMS.txt` updated).
 - **Verification:** `python3 -m compileall -q src tests` passed; `PYTHONPATH=src python3 -m pytest -q` -> **173 passed, 0 failed**.
-- **Next steps:** Commit & tag `v0.4.0`, and continue live Kali XFCE/X11 multi-monitor & removable-media acceptance testing.
+- **Next steps:** Merge `code/refactor` into `main`, tag `v0.4.1`, and install `dist/kali-ux_0.4.1_all.deb`.

@@ -115,6 +115,7 @@ class FilesWindowShell(
 
         win = Gtk.Window(title="Kali UX Files")
         win.get_style_context().add_class("files-window")
+        win.set_resizable(True)
         win.set_default_size(DEFAULT_FILES_WIDTH, DEFAULT_FILES_HEIGHT)
         win.set_size_request(MIN_FILES_WIDTH, MIN_FILES_HEIGHT)
         win.set_icon_name("system-file-manager")
@@ -180,13 +181,20 @@ class FilesWindowShell(
 
         self._address_stack = Gtk.Stack()
         self._address_stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self._address_stack.set_hhomogeneous(False)
+        self._address_stack.set_vhomogeneous(False)
         address_frame.pack_start(self._address_stack, True, True, 0)
 
+        crumb_scroll = Gtk.ScrolledWindow()
+        crumb_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        crumb_scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        crumb_scroll.set_propagate_natural_height(True)
         crumb_event_box = Gtk.EventBox()
         crumb_event_box.connect("button-press-event", self._on_address_area_click)
         self._crumbs_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         crumb_event_box.add(self._crumbs_box)
-        self._address_stack.add_named(crumb_event_box, "breadcrumbs")
+        crumb_scroll.add(crumb_event_box)
+        self._address_stack.add_named(crumb_scroll, "breadcrumbs")
 
         self._address_entry = Gtk.Entry()
         self._address_entry.set_placeholder_text(
@@ -206,7 +214,8 @@ class FilesWindowShell(
         self._search_entry = Gtk.SearchEntry()
         self._search_entry.get_style_context().add_class("files-search-entry")
         self._search_entry.set_placeholder_text("Search folder (Ctrl+F)")
-        self._search_entry.set_width_chars(20)
+        self._search_entry.set_width_chars(12)
+        self._search_entry.set_max_width_chars(24)
         self._search_entry.connect("search-changed", self._on_search_changed)
         self._search_entry.connect("key-press-event", self._on_search_key_press)
         nav_bar.pack_end(self._search_entry, False, False, 0)
@@ -215,6 +224,7 @@ class FilesWindowShell(
         self._error_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._error_banner.get_style_context().add_class("files-error-banner")
         self._error_label = Gtk.Label(xalign=0.0)
+        self._error_label.set_ellipsize(Pango.EllipsizeMode.END)
         self._error_banner.pack_start(self._error_label, True, True, 0)
         dismiss_btn = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
         dismiss_btn.set_relief(Gtk.ReliefStyle.NONE)
@@ -223,9 +233,14 @@ class FilesWindowShell(
         root.pack_start(self._error_banner, False, False, 0)
 
         # 2b. Command bar (New Folder, New Tab, Cut/Copy/Paste/Rename/Trash, Sort, View, Details, Overflow)
+        action_scroll = Gtk.ScrolledWindow()
+        action_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        action_scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        action_scroll.set_propagate_natural_height(True)
         action_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         action_bar.get_style_context().add_class("files-command-bar")
-        root.pack_start(action_bar, False, False, 0)
+        action_scroll.add(action_bar)
+        root.pack_start(action_scroll, False, False, 0)
 
         self._new_folder_btn = self._make_cmd_button(
             "folder-new-symbolic", "New Folder", "Create folder (Ctrl+Shift+N)"
@@ -335,6 +350,7 @@ class FilesWindowShell(
             0,
         )
         self._progress_label = Gtk.Label(xalign=0.0)
+        self._progress_label.set_ellipsize(Pango.EllipsizeMode.END)
         self._progress_stats_label = Gtk.Label(xalign=1.0)
         self._progress_stats_label.get_style_context().add_class("kali-ux-muted")
         cancel_op_btn = Gtk.Button(label="Cancel")
@@ -358,7 +374,7 @@ class FilesWindowShell(
 
         sidebar_scroll = Gtk.ScrolledWindow()
         sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sidebar_scroll.set_size_request(210, -1)
+        sidebar_scroll.set_size_request(180, -1)
         body.pack_start(sidebar_scroll, False, False, 0)
 
         self._sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -370,16 +386,18 @@ class FilesWindowShell(
 
         self._content_stack = Gtk.Stack()
         self._content_stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        self._content_paned.pack1(self._content_stack, True, False)
+        self._content_stack.set_hhomogeneous(False)
+        self._content_stack.set_vhomogeneous(False)
+        self._content_paned.pack1(self._content_stack, True, True)
 
         # Optional resizable Details / Preview pane (off by default)
         self._details_scroll = Gtk.ScrolledWindow()
         self._details_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self._details_scroll.set_size_request(250, -1)
+        self._details_scroll.set_size_request(200, -1)
         self._details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._details_box.get_style_context().add_class("files-details-pane")
         self._details_scroll.add(self._details_box)
-        self._content_paned.pack2(self._details_scroll, False, False)
+        self._content_paned.pack2(self._details_scroll, False, True)
 
         # Home page
         home_scroll = Gtk.ScrolledWindow()
@@ -502,6 +520,7 @@ class FilesWindowShell(
         status_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         status_bar.get_style_context().add_class("files-status-bar")
         self._status_label = Gtk.Label(xalign=0.0)
+        self._status_label.set_ellipsize(Pango.EllipsizeMode.END)
         status_bar.pack_start(self._status_label, True, True, 0)
         root.pack_end(status_bar, False, False, 0)
 
