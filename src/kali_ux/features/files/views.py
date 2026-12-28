@@ -394,6 +394,7 @@ class FilesWindowShell(
         self._col_header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self._col_header_box.get_style_context().add_class("files-col-header")
         self._col_header_buttons: dict[SortKey, object] = {}
+        self._col_groups: dict[SortKey, object] = {}
         for key, title, expand, width_chars in (
             (SortKey.NAME, "Name", True, 0),
             (SortKey.MODIFIED, "Date Modified", False, 16),
@@ -403,8 +404,11 @@ class FilesWindowShell(
             col_btn = Gtk.Button(label=title)
             col_btn.set_relief(Gtk.ReliefStyle.NONE)
             col_btn.get_style_context().add_class("files-crumb-btn")
+            col_btn.get_child().set_xalign(1.0 if key == SortKey.SIZE else 0.0)
             if width_chars:
-                col_btn.set_size_request(width_chars * 8, -1)
+                group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+                group.add_widget(col_btn)
+                self._col_groups[key] = group
             col_btn.connect("clicked", lambda _w, k=key: self.controller.set_sort(k))
             self._col_header_buttons[key] = col_btn
             self._col_header_box.pack_start(col_btn, expand, expand, 0)
@@ -493,6 +497,14 @@ class FilesWindowShell(
         self._state_detail.get_style_context().add_class("kali-ux-muted")
         self._state_clear_search_btn = Gtk.Button(label="Clear Search")
         self._state_clear_search_btn.connect("clicked", lambda *_: self._clear_search_and_focus())
+        self._state_icon = Gtk.Image()
+        self._state_icon.set_pixel_size(64)
+        self._state_icon.get_style_context().add_class("kali-ux-muted")
+        self._state_spinner = Gtk.Spinner()
+        self._state_spinner.set_size_request(32, 32)
+        for widget in (self._state_icon, self._state_spinner):
+            widget.set_no_show_all(True)
+            self._state_box.pack_start(widget, False, False, 4)
         self._state_box.pack_start(self._state_title, False, False, 0)
         self._state_box.pack_start(self._state_detail, False, False, 0)
         self._state_box.pack_start(self._state_clear_search_btn, False, False, 4)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
+
 import os
 import threading
 
@@ -30,6 +32,19 @@ from kali_ux.features.files.session import (
     format_modified_ts,
     format_size,
 )
+
+
+def _friendly_date(ts: float | None) -> str:
+    if ts is None:
+        return ""
+    try:
+        when = datetime.fromtimestamp(ts)
+    except (OSError, OverflowError, ValueError):
+        return ""
+    days = (date.today() - when.date()).days
+    if days in (0, 1):
+        return f"{'Today' if days == 0 else 'Yesterday'} {when:%H:%M}"
+    return f"{when.day} {when:%b %Y}"
 
 
 class FilesRenderMixin:
@@ -242,6 +257,16 @@ class FilesRenderMixin:
         tab = self.model.active_tab
         active_uri = tab.location.uri if tab is not None else ""
 
+        snapshot = self.controller.home_snapshot
+        sidebar_key = (
+            active_uri,
+            tuple((p.label, p.uri, p.icon_name) for p in snapshot.pinned),
+            tuple((v.name, v.uri, v.icon_name, v.can_eject) for v in snapshot.volumes),
+        )
+        if sidebar_key == getattr(self, "_sidebar_key", None):
+            return
+        self._sidebar_key = sidebar_key
+
         for child in self._sidebar_box.get_children():
             self._sidebar_box.remove(child)
 
@@ -255,6 +280,13 @@ class FilesRenderMixin:
             Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4
         )
 
+        def _heading(text: str) -> None:
+            label = Gtk.Label(label=text, xalign=0.0)
+            label.get_style_context().add_class("files-menu-heading")
+            self._sidebar_box.pack_start(label, False, False, 0)
+
+        if snapshot.pinned:
+            _heading("Pinned")
         for place in self.controller.home_snapshot.pinned:
             self._sidebar_box.pack_start(
                 self._make_sidebar_button(place.label, place.uri, place.icon_name, active_uri),
@@ -267,6 +299,7 @@ class FilesRenderMixin:
             self._sidebar_box.pack_start(
                 Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4
             )
+            _heading("Devices")
             for vol in self.controller.home_snapshot.volumes:
                 if vol.uri:
                     vol_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -309,6 +342,7 @@ class FilesRenderMixin:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.pack_start(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU), False, False, 0)
         lbl = Gtk.Label(label=label, xalign=0.0)
+        lbl.set_ellipsize(self._Pango.EllipsizeMode.END)
         row.pack_start(lbl, True, True, 0)
         btn.add(row)
         btn.connect("clicked", lambda _w, u=uri: self._navigate_to(Location.from_uri(u)))
@@ -332,13 +366,12 @@ class FilesRenderMixin:
             tab.sort_key,
             tab.sort_descending,
             tab.search_query,
-            id(tab.items),
-            len(tab.items),
+            tuple(tab.visible_items()),
             self.model.icon_zoom,
             self.model.show_recent_on_home,
             len(self.controller.home_snapshot.pinned),
         )
-        if render_key == self._last_content_render_key:
+        if render_key == self._last_content_render_key and tab.pending_focus_uri is None:
             return
         self._last_content_render_key = render_key
 
@@ -346,7 +379,21 @@ class FilesRenderMixin:
             self._render_home()
             self._content_stack.set_visible_child_name("home")
             return
+        self._state_spinner.stop()
+        self._state_spinner.hide()
+        icon = "dialog-warning-symbolic"
+        if tab.load_state == TabLoadState.INACCESSIBLE:
+            icon = "changes-prevent-symbolic"
+        elif tab.load_state == TabLoadState.EMPTY or not tab.items:
+            icon = "user-trash-symbolic" if tab.location.uri == TRASH_URI else "folder-symbolic"
+        elif tab.search_query.strip():
+            icon = "edit-find-symbolic"
+        self._state_icon.set_from_icon_name(icon, self._Gtk.IconSize.DIALOG)
+        self._state_icon.show()
         if tab.load_state == TabLoadState.LOADING:
+            self._state_icon.hide()
+            self._state_spinner.show()
+            self._state_spinner.start()
             self._state_title.set_text("Loading…")
             self._state_detail.set_text(tab.location.posix_path or tab.location.uri)
             self._state_clear_search_btn.hide()
@@ -371,8 +418,12 @@ class FilesRenderMixin:
             self._content_stack.set_visible_child_name("state")
             return
         if tab.load_state == TabLoadState.EMPTY or not tab.items:
-            self._state_title.set_text("This folder is empty")
-            self._state_detail.set_text(tab.location.posix_path or tab.location.uri)
+            in_trash = tab.location.uri == TRASH_URI
+            self._state_title.set_text("Trash is empty" if in_trash else "This folder is empty")
+            self._state_detail.set_text(
+                "Deleted items appear here." if in_trash
+                else "Drop files here, or press Ctrl+Shift+N for a new folder."
+            )
             self._state_clear_search_btn.hide()
             self._content_stack.set_visible_child_name("state")
             return
@@ -435,12 +486,13 @@ class FilesRenderMixin:
             for item in items[start:end]:
                 tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 tile.set_size_request(tile_w, tile_h)
+                locked = item.is_dir and not item.is_writable
                 tip = (
                     f"{item.name} → {item.symlink_target}"
                     if item.symlink_target
                     else item.name
                 )
-                tile.set_tooltip_text(tip)
+                tile.set_tooltip_text(f"{tip} (read-only)" if locked else tip)
                 tile.get_style_context().add_class("files-icon-tile")
                 if item.is_broken_symlink:
                     tile.get_style_context().add_class("files-broken-symlink")
@@ -449,7 +501,7 @@ class FilesRenderMixin:
                 icon_img.set_halign(Gtk.Align.CENTER)
                 tile.pack_start(icon_img, False, False, 2)
 
-                display_name = f"🔒 {item.name}" if (item.is_dir and not item.is_writable) else item.name
+                display_name = item.name
                 lbl = Gtk.Label(label=display_name)
                 lbl.set_justify(Gtk.Justification.CENTER)
                 lbl.set_line_wrap(True)
@@ -771,7 +823,7 @@ class FilesRenderMixin:
 
         tab = self.model.active_tab
         if tab is not None:
-            arrow = " ▼" if tab.sort_descending else " ▲"
+            arrow = "pan-down-symbolic" if tab.sort_descending else "pan-up-symbolic"
             for key, base_title in (
                 (SortKey.NAME, "Name"),
                 (SortKey.MODIFIED, "Date Modified"),
@@ -780,7 +832,13 @@ class FilesRenderMixin:
             ):
                 btn = self._col_header_buttons.get(key)
                 if btn is not None:
-                    btn.set_label(f"{base_title}{arrow}" if tab.sort_key == key else base_title)
+                    btn.set_label(base_title)
+                    btn.set_image_position(Gtk.PositionType.RIGHT)
+                    btn.set_always_show_image(True)
+                    btn.set_image(
+                        Gtk.Image.new_from_icon_name(arrow, Gtk.IconSize.MENU)
+                        if tab.sort_key == key else None
+                    )
 
         vadj = self._dir_scroll.get_vadjustment()
         saved_scroll = (
@@ -793,7 +851,7 @@ class FilesRenderMixin:
         focus_widget_holder: list[object] = []
 
         for child in self._dir_listbox.get_children():
-            self._dir_listbox.remove(child)
+            child.destroy()
 
         chunk_size = 160
 
@@ -812,19 +870,28 @@ class FilesRenderMixin:
                     self._make_item_icon_widget(item, pixel_size=20), False, False, 0
                 )
 
-                label_text = item.name
-                if item.is_dir and not item.is_writable:
-                    label_text = f"{label_text} 🔒"
-                elif item.is_broken_symlink:
-                    label_text = f"{label_text} (broken link)"
-                elif item.is_symlink:
-                    label_text = f"{label_text} ↗"
-                name_lbl = Gtk.Label(label=label_text, xalign=0.0)
+                name_box = Gtk.Box(spacing=6)
+                name_lbl = Gtk.Label(label=item.name, xalign=0.0)
                 name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-                hbox.pack_start(name_lbl, True, True, 0)
+                name_box.pack_start(name_lbl, False, True, 0)
+                emblem = None
+                if item.is_broken_symlink:
+                    emblem = ("dialog-warning-symbolic", "Broken link")
+                elif item.is_dir and not item.is_writable:
+                    emblem = ("changes-prevent-symbolic", "Read-only")
+                elif item.is_symlink:
+                    emblem = ("emblem-symbolic-link", "Link")
+                if emblem:
+                    image = Gtk.Image.new_from_icon_name(emblem[0], Gtk.IconSize.MENU)
+                    image.set_tooltip_text(emblem[1])
+                    name_box.pack_start(image, False, False, 0)
+                hbox.pack_start(name_box, True, True, 0)
+                row._kali_name_box, row._kali_name_lbl = name_box, name_lbl
 
-                mtime_lbl = Gtk.Label(label=format_modified_ts(item.modified_ts), xalign=0.0)
+                mtime_lbl = Gtk.Label(label=_friendly_date(item.modified_ts), xalign=0.0)
                 mtime_lbl.set_width_chars(16)
+                mtime_lbl.set_max_width_chars(16)
+                self._col_groups[SortKey.MODIFIED].add_widget(mtime_lbl)
                 mtime_lbl.get_style_context().add_class("kali-ux-muted")
                 hbox.pack_start(mtime_lbl, False, False, 0)
 
@@ -833,11 +900,15 @@ class FilesRenderMixin:
                 )
                 kind_lbl.set_ellipsize(Pango.EllipsizeMode.END)
                 kind_lbl.set_width_chars(16)
+                kind_lbl.set_max_width_chars(16)
+                self._col_groups[SortKey.TYPE].add_widget(kind_lbl)
                 kind_lbl.get_style_context().add_class("kali-ux-muted")
                 hbox.pack_start(kind_lbl, False, False, 0)
 
-                size_lbl = Gtk.Label(label=format_size(item.size, is_dir=item.is_dir), xalign=1.0)
+                size_lbl = Gtk.Label(label="" if item.is_dir else format_size(item.size), xalign=1.0)
                 size_lbl.set_width_chars(10)
+                size_lbl.set_max_width_chars(10)
+                self._col_groups[SortKey.SIZE].add_widget(size_lbl)
                 size_lbl.get_style_context().add_class("kali-ux-muted")
                 hbox.pack_start(size_lbl, False, False, 0)
 
@@ -897,7 +968,7 @@ class FilesRenderMixin:
             self._notice_timer_id = self._GLib.timeout_add(3000, self._clear_status_notice)
         if tab.location.uri == HOME_URI:
             count = len(self.controller.home_snapshot.pinned)
-            base = f"Home · {count} pinned locations"
+            base = f"{count} pinned location{'' if count == 1 else 's'}"
             self._status_label.set_text(f"{base}  —  {notice}" if notice else base)
             return
         if tab.load_state == TabLoadState.LOADING:
@@ -909,9 +980,12 @@ class FilesRenderMixin:
         if tab.search_query.strip():
             base = f"{visible} of {total} items match"
         else:
-            base = f"{total} items"
+            base = f"{total} item{'' if total == 1 else 's'}"
         if selected:
-            base = f"{base} · {selected} selected"
+            base = f"{base}   {selected} selected"
+            chosen = tab.selected_items()
+            if chosen and not any(i.is_dir for i in chosen):
+                base = f"{base}   {format_size(sum(i.size for i in chosen))}"
         self._status_label.set_text(f"{base}  —  {notice}" if notice else base)
 
     def _clear_status_notice(self) -> bool:

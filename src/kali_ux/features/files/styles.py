@@ -266,6 +266,21 @@ def build_files_css(tokens: DesignTokens | None = None) -> str:
     background-color: alpha(@error_color, 0.16);
     border-bottom: 1px solid alpha(@error_color, 0.35);
 }}
+/* Native desktop finish */
+.files-listbox row {{ margin: 0 4px; border-radius: 4px; transition: none; }}
+.files-listbox row:selected {{ border: none; }}
+.files-listbox row:selected:backdrop,
+.files-flowbox flowboxchild:selected:backdrop {{
+    background-color: alpha(@theme_fg_color, 0.10);
+    border-color: transparent;
+}}
+.files-flowbox flowboxchild, .files-icon-tile {{ border-radius: 4px; transition: none; }}
+.files-col-header {{ padding: 0 10px; font-weight: normal; background-color: @theme_base_color; }}
+.files-col-header button {{ padding: 4px 0; min-width: 0; border: none; border-radius: 0; }}
+.files-cmd-btn:active, .files-sidebar-btn:active, .files-crumb-btn:active {{
+    background-color: alpha(@theme_fg_color, 0.14);
+}}
+.files-tab-pill {{ border-radius: 6px 6px 0 0; }}
 """
     )
 

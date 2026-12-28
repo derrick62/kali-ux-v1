@@ -553,6 +553,9 @@ class FilesInputMixin:
         shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
         key = event.keyval
+        focus = self.window.get_focus() if self.window is not None else None
+        if getattr(focus, "_kali_rename", False):
+            return False
         in_text_input = (
             self.model.address_bar.mode == AddressBarMode.ENTRY
             or self._search_entry.has_focus()

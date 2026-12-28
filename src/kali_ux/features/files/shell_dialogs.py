@@ -19,6 +19,7 @@ from kali_ux.features.files.model import (
     HOME_URI,
     FileItem,
     Location,
+    ViewMode,
     rename_stem_selection_end,
 )
 from kali_ux.features.files.operations import (
@@ -455,11 +456,81 @@ class FilesDialogsMixin:
         if len(selected) != 1:
             return
         item = selected[0]
-        stem_end = rename_stem_selection_end(item.name, is_dir=item.is_dir)
-        new_name = self._prompt_text_dialog("Rename", "New name:", item.name, select_end=stem_end)
-        if new_name is None or new_name == item.name:
-            return
+        # Deferred so a closing context menu cannot steal focus from the editor.
+        self._GLib.idle_add(lambda: (self._begin_inline_rename(item), False)[1])
 
+    def _begin_inline_rename(self, item) -> None:
+        Gtk = self._Gtk
+        tab = self.model.active_tab
+        if tab is None:
+            return
+        icons = tab.view_mode == ViewMode.ICONS
+        view = self._icons_flowbox if icons else self._dir_listbox
+        target = next(
+            (c for c in view.get_children()
+             if getattr(c, "_kali_item", None) is not None and c._kali_item.uri == item.uri),
+            None,
+        )
+        if target is None:
+            return
+        entry = Gtk.Entry()
+        entry._kali_rename = True
+        entry.set_text(item.name)
+        state = {"done": False, "menu": False}
+        popover = None
+
+        def _finish(commit: bool) -> None:
+            if state["done"]:
+                return
+            state["done"] = True
+            new_name = entry.get_text()
+            if popover is not None:
+                popover.destroy()
+            else:
+                entry.destroy()
+                target._kali_name_lbl.show()
+            target.grab_focus()
+            if (commit and new_name.strip() and new_name != item.name
+                    and list(tab.selection) == [item.uri]):
+                self._commit_rename(new_name)
+
+        def _on_key(_w, event) -> bool:
+            if event.keyval == self._Gdk.KEY_Escape:
+                _finish(False)
+                return True
+            return False
+
+        def _on_focus_out(*_a) -> bool:
+            if not state["menu"]:
+                _finish(False)
+            return False
+
+        def _on_menu(_w, menu) -> None:
+            state["menu"] = True
+            menu.connect("deactivate", lambda *_: state.update(menu=False))
+
+        entry.connect("activate", lambda *_: _finish(True))
+        entry.connect("key-press-event", _on_key)
+        entry.connect("populate-popup", _on_menu)
+        entry.connect("destroy", lambda *_: state.update(done=True))
+        if icons:
+            popover = Gtk.Popover.new(target)
+            popover.set_position(Gtk.PositionType.BOTTOM)
+            popover.set_border_width(6)
+            popover.add(entry)
+            popover.connect("closed", lambda *_: _finish(False))
+            popover.show_all()
+        else:
+            target._kali_name_lbl.hide()
+            target._kali_name_box.pack_start(entry, True, True, 0)
+            target._kali_name_box.reorder_child(entry, 0)
+            entry.show()
+        entry.grab_focus()
+        entry.select_region(0, rename_stem_selection_end(item.name, is_dir=item.is_dir))
+        if not icons:
+            entry.connect("focus-out-event", _on_focus_out)
+
+    def _commit_rename(self, new_name: str) -> None:
         def _on_done(result: OperationResult) -> None:
             if result.status == OperationStatus.CONFLICT:
                 self.controller.transient_error = result.error_message
