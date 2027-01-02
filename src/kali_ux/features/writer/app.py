@@ -27,6 +27,10 @@ from kali_ux.features.writer.formatting import (
     insert_table,
     load_rich_document_into_buffer,
 )
+from kali_ux.features.writer.integration import (
+    discover_advanced_editor,
+    open_in_advanced_editor,
+)
 from kali_ux.features.writer.model import (
     PAPER_SIZES_PT,
     BlockType,
@@ -198,6 +202,9 @@ class WriterWindow:
     def _build_window(self) -> None:
         Gtk = self.Gtk
         self.window = Gtk.Window(title=self.controller.window_title())
+        if hasattr(self.window, "set_wmclass"):
+            self.window.set_wmclass("kali-ux-writer", "Kali UX Writer")
+        self.window.set_icon_name("x-office-document")
         self.window.set_default_size(1040, 760)
         self.window.connect("delete-event", self._on_delete_event)
 
@@ -263,6 +270,14 @@ class WriterWindow:
         self._add_menu_item(file_menu, "Document P_roperties…", self.action_document_properties)
         self._add_menu_item(file_menu, "Print Pre_view…", self.action_print_preview)
         self._add_menu_item(file_menu, "_Print…", self.action_print, "<Primary>p")
+        file_menu.append(Gtk.SeparatorMenuItem())
+        adv = discover_advanced_editor()
+        adv_label = (
+            f"Open in {adv.display_name} (Advanced Editor)"
+            if adv is not None
+            else "Open in Advanced Editor (LibreOffice)"
+        )
+        self._add_menu_item(file_menu, adv_label, self.action_open_in_advanced_editor)
         file_menu.append(Gtk.SeparatorMenuItem())
         self._add_menu_item(file_menu, "_Close Document", self.action_close, "<Primary>w")
         self._add_menu_item(file_menu, "_Quit", self.action_quit, "<Primary>q")
@@ -1088,6 +1103,28 @@ class WriterWindow:
             self._show_error(format_actionable_error(exc, action="preview"))
             return False
 
+    def action_open_in_advanced_editor(self) -> bool:
+        """Hand off the current saved document to LibreOffice Writer when installed."""
+        if self.controller.current_path is None or self.controller.is_dirty:
+            if not self.action_save():
+                return False
+        if self.controller.current_path is None:
+            return False
+        ok, message = open_in_advanced_editor(self.controller.current_path)
+        if not ok:
+            dialog = self.Gtk.MessageDialog(
+                transient_for=self.window,
+                flags=0,
+                message_type=self.Gtk.MessageType.INFO,
+                buttons=self.Gtk.ButtonsType.OK,
+                text="Advanced editor unavailable",
+            )
+            dialog.format_secondary_text(message)
+            dialog.run()
+            dialog.destroy()
+            return False
+        return True
+
     def action_page_setup(self) -> None:
         Gtk = self.Gtk
         ps = self.controller.document.page_setup
@@ -1450,11 +1487,13 @@ def run_writer_window(paths: list[str] | None = None, *, check_only: bool = Fals
     if check_only:
         payload = check_writer_environment()
         st = SpellCheckService().status()
-        payload["phase"] = "phase-5-compatibility"
+        adv = discover_advanced_editor()
+        payload["phase"] = "phase-6-integration"
         payload["templates"] = [tpl.key for tpl in BUILT_IN_TEMPLATES]
         payload["pdf_export"] = True
         payload["spellcheck_available"] = st.available
         payload["spellcheck_backend"] = st.backend
+        payload["advanced_editor"] = adv.display_name if adv is not None else None
         print(json.dumps(payload, indent=2))
         return 0
 

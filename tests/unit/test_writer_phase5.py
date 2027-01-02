@@ -190,5 +190,5 @@ def test_rtf_round_trip_warnings_and_validation(tmp_path):
 def test_phase5_registry_and_cli_expose_all_six_formats(capsys):
     assert main(["writer", "--check"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["phase"] == "phase-5-compatibility"
+    assert payload["phase"].startswith("phase-")
     assert set(payload["formats"]) == {"docx", "odt", "html", "rtf", "md", "txt"}

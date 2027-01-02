@@ -26,7 +26,7 @@ sudo apt install --reinstall ./dist/kali-ux_0.4.0_all.deb
 This installs:
 - CLI and GUI entry points: `/usr/bin/kali-ux`, `/usr/bin/kali-ux-gui`, `/usr/bin/kali-ux-swipeswitch`
 - Python package: `/usr/lib/python3/dist-packages/kali_ux/`
-- Desktop entries and custom icon: `/usr/share/applications/kali-ux.desktop`, `/usr/share/applications/kali-ux-files.desktop`, `/usr/share/icons/hicolor/scalable/apps/kali-ux.svg`
+- Desktop entries and custom icon: `/usr/share/applications/kali-ux.desktop`, `/usr/share/applications/kali-ux-files.desktop`, `/usr/share/applications/kali-ux-writer.desktop`, `/usr/share/icons/hicolor/scalable/apps/kali-ux.svg`
 
 > **Note:** Installing the package does **not** start any background daemon, enable login autostart, change your default file manager, modify XFCE settings, or change input device permissions.
 
@@ -79,12 +79,18 @@ All background helpers, autostart entries, and desktop integrations are opt-in a
 
 ```bash
 kali-ux files [path_or_uri...]       # Launch Kali UX Files (Home or specific locations)
+kali-ux writer [document...]         # Launch Kali UX Writer (Start Screen or specific document)
 kali-ux swipeswitch --autostart on   # Start SwipeSwitch on login
 kali-ux snap --watch                 # Edge-tile Snap Assist + top-center Snap Bar
 kali-ux snap                         # Visual Snap Layouts picker (Super+Z)
 ```
 
-You can bind `Super+Arrow` / `Super+Z` (Snap Assist) and `Super+E` / Default File Manager (Kali UX Files) directly from `kali-ux gui`.
+You can bind `Super+Arrow` / `Super+Z` (Snap Assist), `Super+E` / Default File Manager (Kali UX Files), and optional document file associations (Kali UX Writer) directly from `kali-ux gui`. All desktop associations are opt-in and revert cleanly when toggled off.
+
+### Kali UX Writer local data paths (for manual cleanup/purge)
+- Recent documents: `~/.local/share/kali-ux/writer/recent.json`
+- Crash-recovery snapshots (private `0600`): `~/.local/share/kali-ux/writer/recovery/`
+- Pre-overwrite backups (private `0600`): `~/.local/share/kali-ux/writer/backups/`
 
 ---
 

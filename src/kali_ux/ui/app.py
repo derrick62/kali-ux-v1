@@ -30,10 +30,12 @@ from kali_ux.ui.pages.settings import (
     gestures as build_gestures_page,
 )
 from kali_ux.ui.pages.windows import windows as build_windows_page
+from kali_ux.ui.pages.writer import writer as build_writer_page
 from kali_ux.ui.swipeswitch_actions import SwipeSwitchActionsMixin
 from kali_ux.ui.widgets import WindowWidgetsMixin
 from kali_ux.ui.window_state import MIN_HEIGHT, MIN_WIDTH
 from kali_ux.ui.windows_actions import WindowActionsMixin
+from kali_ux.ui.writer_actions import WriterActionsMixin
 
 
 def _gtk():
@@ -46,6 +48,7 @@ class KaliUXWindow(
     WindowActionsMixin,
     SwipeSwitchActionsMixin,
     FilesActionsMixin,
+    WriterActionsMixin,
 ):
     def __init__(self, Gtk, Gdk, GLib, Pango, Wnck, application=None):
         self.Gtk, self.Gdk, self.GLib, self.Pango, self.Wnck = Gtk, Gdk, GLib, Pango, Wnck
@@ -185,6 +188,7 @@ class KaliUXWindow(
         build_gestures_page(self)
         build_windows_page(self)
         build_files_page(self)
+        build_writer_page(self)
         build_diagnostics_page(self)
         build_about_page(self)
         self._apply_feature_preferences()

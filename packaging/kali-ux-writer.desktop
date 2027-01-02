@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kali UX Writer
+GenericName=Document Editor
+Comment=Focused native GTK3 document editor for Kali Linux XFCE
+Exec=kali-ux writer %U
+Icon=x-office-document
+Terminal=false
+Categories=Office;WordProcessor;TextEditor;GTK;
+MimeType=application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/rtf;text/rtf;text/markdown;text/html;text/plain;
+StartupNotify=true
+StartupWMClass=kali-ux-writer

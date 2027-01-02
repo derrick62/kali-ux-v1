@@ -10,6 +10,11 @@ from kali_ux.features.files.gio_backend import (
     list_apps_for_mime,
 )
 from kali_ux.features.files.model import TRASH_URI, FileItem, Location, SortKey
+from kali_ux.features.writer.integration import (
+    WRITER_SUPPORTED_EXTENSIONS,
+    create_new_writer_document_in_dir,
+    launch_writer_detached,
+)
 
 
 class FilesMenusMixin:
@@ -435,6 +440,21 @@ class FilesMenusMixin:
                         False,
                         0,
                     )
+                    sub_box.pack_start(
+                        self._make_menu_row(
+                            "Document (Kali UX Writer)",
+                            icon_name="x-office-document-symbolic",
+                            sensitive=avail.can_create_folder,
+                            on_click=lambda: (
+                                _close_active_sub(),
+                                pop.popdown(),
+                                self._create_new_writer_document(),
+                            ),
+                        ),
+                        False,
+                        False,
+                        0,
+                    )
 
                 outer.pack_start(
                     self._make_side_submenu_row(
@@ -604,6 +624,14 @@ class FilesMenusMixin:
                     False,
                     0,
                 )
+                if Path(item.name).suffix.lower() in WRITER_SUPPORTED_EXTENSIONS:
+                    _add_row(
+                        "Open in Kali UX Writer",
+                        lambda i=item: launch_writer_detached(
+                            Location.from_uri(i.uri).posix_path or i.uri
+                        ),
+                        icon="x-office-document-symbolic",
+                    )
                 if is_archive_name(item.name):
                     outer.pack_start(
                         Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4
@@ -749,6 +777,21 @@ class FilesMenusMixin:
         text = loc.posix_path or uri
         clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         clipboard.set_text(text, -1)
+
+    def _create_new_writer_document(self) -> None:
+        tab = self.model.active_tab
+        if tab is None or not tab.location.posix_path:
+            return
+        target_dir = Path(tab.location.posix_path)
+        if not target_dir.is_dir():
+            return
+        try:
+            created = create_new_writer_document_in_dir(target_dir)
+            launch_writer_detached(created)
+            if hasattr(self.controller, "refresh_active_tab"):
+                self.controller.refresh_active_tab()
+        except Exception:
+            pass
 
     def _show_tab_context_menu(
         self,
