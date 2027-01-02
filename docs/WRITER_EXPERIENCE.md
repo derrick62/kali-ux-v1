@@ -1,6 +1,6 @@
 # Kali UX Writer — Product and Delivery Plan
 
-**Status:** Planned feature
+**Status:** Implemented (Release Candidate — Phases 1–8 verified)
 **Initial platform:** Kali Linux / XFCE / X11 / GTK3
 **Primary audience:** Windows users who are new to Kali or Linux
 

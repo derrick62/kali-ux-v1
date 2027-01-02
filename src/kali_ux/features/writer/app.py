@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.design.tokens import DesignTokens, build_css
 from kali_ux.features.writer.adapters import AdapterError, AdapterWarning, FormatRegistry
 from kali_ux.features.writer.export_print import (
@@ -47,9 +48,11 @@ from kali_ux.features.writer.session import (
 from kali_ux.features.writer.spellcheck import SpellCheckService
 from kali_ux.features.writer.spike_view import check_writer_environment
 from kali_ux.features.writer.templates import BUILT_IN_TEMPLATES
+from kali_ux.ui.window_state import clamp_geometry_to_workareas
 
 DEBOUNCE_EDIT_MS = 600
 AUTOSAVE_INTERVAL_SEC = 30
+WRITER_GEOMETRY_PATH = CONFIG_HOME / "writer-window.json"
 
 WRITER_MVP_CSS = """
 .kali-writer-viewport {
@@ -155,16 +158,21 @@ class WriterWindow:
         self._suppress_change = False
         self._debounce_source_id: int | None = None
         self._autosave_source_id: int | None = None
+        self._banner_timer_id: int | None = None
         self._recent_menu = None
         self._start_recent_box = None
         self._recovery_list_box = None
         self._page_box = None
+        self._info_bar = None
+        self._info_label = None
         self._find_matches: list[tuple[int, int]] = []
         self._find_index: int = -1
         self.spellcheck = SpellCheckService(self.controller.document.metadata.language)
+        self.tokens = self._detect_tokens()
 
         self._apply_css()
         self._build_window()
+        self._restore_geometry()
         self._render_active_document()
         self._start_autosave_timer()
 
@@ -189,15 +197,88 @@ class WriterWindow:
                 else:
                     self._show_editor_view()
 
+    def _detect_tokens(self) -> DesignTokens:
+        reduced = False
+        try:
+            settings = self.Gtk.Settings.get_default()
+            if settings is not None and not settings.get_property("gtk-enable-animations"):
+                reduced = True
+        except Exception:
+            pass
+        return DesignTokens(reduced_motion=reduced)
+
     def _apply_css(self) -> None:
         provider = self.Gtk.CssProvider()
-        css = build_css(DesignTokens()) + "\n" + WRITER_MVP_CSS
+        css = build_css(self.tokens) + "\n" + WRITER_MVP_CSS
         provider.load_from_data(css.encode("utf-8"))
         screen = self.Gdk.Screen.get_default()
         if screen is not None:
             self.Gtk.StyleContext.add_provider_for_screen(
                 screen, provider, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+
+    def _restore_geometry(self) -> None:
+        if not WRITER_GEOMETRY_PATH.is_file():
+            return
+        try:
+            raw = json.loads(WRITER_GEOMETRY_PATH.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            workareas: list[tuple[int, int, int, int]] = []
+            display = self.Gdk.Display.get_default()
+            if display is not None:
+                for i in range(display.get_n_monitors()):
+                    mon = display.get_monitor(i)
+                    if mon is not None:
+                        wa = mon.get_workarea()
+                        workareas.append((wa.x, wa.y, wa.width, wa.height))
+            clamped = clamp_geometry_to_workareas(raw, workareas)
+            self.window.resize(int(clamped["width"]), int(clamped["height"]))
+            if clamped.get("x") is not None and clamped.get("y") is not None:
+                self.window.move(int(clamped["x"]), int(clamped["y"]))
+            if clamped.get("maximized"):
+                self.window.maximize()
+        except Exception:
+            pass
+
+    def _save_geometry(self) -> None:
+        try:
+            w, h = self.window.get_size()
+            x, y = self.window.get_position()
+            state = self.window.get_window().get_state() if self.window.get_window() else 0
+            maximized = bool(state & self.Gdk.WindowState.MAXIMIZED)
+            payload = {"x": int(x), "y": int(y), "width": int(w), "height": int(h), "maximized": maximized}
+            WRITER_GEOMETRY_PATH.parent.mkdir(parents=True, exist_ok=True)
+            WRITER_GEOMETRY_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _set_accessible(widget, name: str, description: str = "") -> None:
+        try:
+            acc = widget.get_accessible()
+            if acc is not None:
+                acc.set_name(name)
+                if description:
+                    acc.set_description(description)
+        except Exception:
+            pass
+
+    def _show_banner(self, message: str, msg_type=None) -> None:
+        if self._info_bar is None or self._info_label is None:
+            return
+        self._info_bar.set_message_type(msg_type or self.Gtk.MessageType.INFO)
+        self._info_label.set_text(message)
+        self._info_bar.show()
+        if self._banner_timer_id is not None:
+            self.GLib.source_remove(self._banner_timer_id)
+        self._banner_timer_id = self.GLib.timeout_add_seconds(5, self._hide_banner)
+
+    def _hide_banner(self) -> bool:
+        self._banner_timer_id = None
+        if self._info_bar is not None:
+            self._info_bar.hide()
+        return False
 
     def _build_window(self) -> None:
         Gtk = self.Gtk
@@ -216,9 +297,22 @@ class WriterWindow:
 
         root.pack_start(self._build_menubar(), False, False, 0)
 
+        self._info_bar = Gtk.InfoBar()
+        self._info_bar.set_show_close_button(True)
+        self._info_bar.connect("response", lambda bar, *_: bar.hide())
+        self._info_bar.set_no_show_all(True)
+        self._info_label = Gtk.Label(xalign=0.0)
+        self._info_label.set_line_wrap(True)
+        self._info_bar.get_content_area().pack_start(self._info_label, True, True, 0)
+        root.pack_start(self._info_bar, False, False, 0)
+
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.stack.set_transition_duration(DesignTokens().effective_transition_ms)
+        if self.tokens.reduced_motion:
+            self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+            self.stack.set_transition_duration(0)
+        else:
+            self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            self.stack.set_transition_duration(self.tokens.effective_transition_ms)
         root.pack_start(self.stack, True, True, 0)
 
         self.stack.add_named(self._build_start_screen(), "start")
@@ -446,6 +540,11 @@ class WriterWindow:
         self.text_view.set_pixels_above_lines(2)
         self.text_view.set_pixels_below_lines(4)
         self.text_view.get_style_context().add_class("kali-writer-textview")
+        self._set_accessible(
+            self.text_view,
+            "Document editor",
+            "Main rich-text document canvas",
+        )
         self.text_buffer = self.text_view.get_buffer()
         configure_writer_tags(self.text_buffer, Gtk, self.Pango)
         self.text_buffer.connect("changed", self._on_buffer_changed)
@@ -1004,6 +1103,8 @@ class WriterWindow:
             return False
         self._refresh_chrome()
         self._rebuild_recent_menu()
+        if outcome.path is not None:
+            self._show_banner(f"Saved '{outcome.path.name}'.")
         return True
 
     def action_save_as(self) -> bool:
@@ -1050,6 +1151,8 @@ class WriterWindow:
             return False
         self._refresh_chrome()
         self._rebuild_recent_menu()
+        if outcome.path is not None:
+            self._show_banner(f"Saved '{outcome.path.name}'.")
         return True
 
     def action_export_pdf(self) -> bool:
@@ -1317,6 +1420,7 @@ class WriterWindow:
             return False
         self._cancel_debounce()
         self._stop_autosave_timer()
+        self._save_geometry()
         self.window.destroy()
         self.Gtk.main_quit()
         return True
@@ -1326,6 +1430,7 @@ class WriterWindow:
             return True
         self._cancel_debounce()
         self._stop_autosave_timer()
+        self._save_geometry()
         self.Gtk.main_quit()
         return False
 
@@ -1488,7 +1593,7 @@ def run_writer_window(paths: list[str] | None = None, *, check_only: bool = Fals
         payload = check_writer_environment()
         st = SpellCheckService().status()
         adv = discover_advanced_editor()
-        payload["phase"] = "phase-6-integration"
+        payload["phase"] = "phase-8-rc"
         payload["templates"] = [tpl.key for tpl in BUILT_IN_TEMPLATES]
         payload["pdf_export"] = True
         payload["spellcheck_available"] = st.available

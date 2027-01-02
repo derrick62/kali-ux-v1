@@ -42,6 +42,13 @@ A Windows 11-inspired GTK3/GIO file explorer designed to work alongside Thunar:
 - **Async File Operations & Built-in Transfer Card** with live speed, ETA, cancellation, X11 clipboard interoperability with Thunar, native archive compression/extraction (`.zip`, `.tar.gz`, `.tar.xz`), side-opening **Open With** / **Set Default App**, and a 3-tab **Properties** dialog (`chmod +x` and SHA-256/MD5 checksums).
 - **Resilient `Super+E` fallback:** Opt-in shortcut opens Kali UX Files when set as default and falls back seamlessly to Thunar otherwise.
 
+### Kali UX Writer (`kali-ux writer`)
+A focused, standalone native GTK3 document editor that coexists cleanly with LibreOffice:
+- **Start Screen & Templates** with Blank Document, Meeting Notes, Short Report, Formal Letter, and clickable Recent Documents.
+- **Rich Writing Workspace** with headings, bold/italic/underline, font sizes, text colors, alignment, bullet/numbered lists, indentation, tables, inline images, hyperlinks, page breaks, and a slide-down `Ctrl+F` Find bar.
+- **Safe Document Lifecycle** with atomic saves, pre-overwrite `.bak` backups, 30-second autosave, a dedicated Document Recovery screen, and unsaved-change prompts.
+- **Zero-Dependency Format Compatibility** for `.docx`, `.odt`, `.html`, `.rtf`, `.md`, and `.txt` with explicit lossy-format warnings, plus native Cairo/PangoCairo **PDF Export** and **Print / Print Preview**, local `aspell`/`hunspell` spell checking, and an optional **Open in LibreOffice** handoff.
+
 ### SwipeSwitch
 Fluid multi-finger touchpad navigation powered by `libinput`:
 - **3-finger horizontal swipes** cycle through open windows in most-recently-used (MRU) order.
@@ -127,6 +134,8 @@ sudo apt remove kali-ux
 - [Kali UX Files Specification](docs/FILES_EXPERIENCE.md)
 - [Kali UX Writer Product and Delivery Plan](docs/WRITER_EXPERIENCE.md)
 - [Kali UX Writer Complete Implementation Plan](docs/WRITER_IMPLEMENTATION_PLAN.md)
+- [Kali UX Writer Format Compatibility Matrix](docs/WRITER_FORMAT_MATRIX.md)
+- [Kali UX Writer Phase 1 Spike & Performance Baseline](docs/WRITER_PHASE1_SPIKE.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Development & Testing](docs/DEVELOPMENT.md)
 - [Changelog](CHANGELOG.md)
