@@ -209,7 +209,8 @@ def test_files_desktop_entry_present_and_non_invasive() -> None:
     content = desktop_file.read_text(encoding="utf-8")
     assert "Exec=kali-ux files %U" in content
     assert "StartupWMClass=kali-ux-files" in content
-    assert "MimeType=inode/directory;" in content
+    # Must not claim inode/directory in mimeinfo.cache (alphabetically before thunar.desktop).
+    assert "MimeType=inode/directory;" not in content
 
 
 def test_startup_location_parsing_handles_uris_and_multiple_tabs(tmp_path: Path) -> None:
