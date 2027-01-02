@@ -18,6 +18,7 @@ class BlockType(str, Enum):
     NUMBERED_LIST = "numbered_list"
     PAGE_BREAK = "page_break"
     IMAGE = "image"
+    TABLE = "table"
 
 
 class TextAlignment(str, Enum):
@@ -69,12 +70,17 @@ class DocumentBlock:
     indent_level: int = 0
     image_path: str | None = None
     image_alt: str = ""
+    image_width_px: int | None = None
+    table_rows: list[list[str]] = field(default_factory=list)
+    bookmark: str | None = None
 
     def plain_text(self) -> str:
         if self.block_type == BlockType.PAGE_BREAK:
             return ""
         if self.block_type == BlockType.IMAGE:
             return self.image_alt or ""
+        if self.block_type == BlockType.TABLE:
+            return "\n".join(" | ".join(row) for row in self.table_rows)
         return "".join(run.text for run in self.runs)
 
     def has_rich_formatting(self) -> bool:
@@ -85,12 +91,41 @@ class DocumentBlock:
         return any(not run.style.is_plain() for run in self.runs)
 
 
+PAPER_SIZES_PT: dict[str, tuple[float, float]] = {
+    "A4": (595.28, 841.89),
+    "Letter": (612.0, 792.0),
+    "Legal": (612.0, 1008.0),
+}
+
+
+@dataclass
+class PageSetup:
+    """Page-oriented layout settings (paper size, orientation, margins, header/footer)."""
+
+    paper_size: str = "A4"
+    orientation: str = "portrait"
+    margin_top_pt: float = 56.0
+    margin_bottom_pt: float = 56.0
+    margin_left_pt: float = 56.0
+    margin_right_pt: float = 56.0
+    header_text: str = ""
+    footer_text: str = ""
+    show_page_numbers: bool = False
+
+    def dimensions_pt(self) -> tuple[float, float]:
+        w, h = PAPER_SIZES_PT.get(self.paper_size, PAPER_SIZES_PT["A4"])
+        if self.orientation == "landscape":
+            return (h, w)
+        return (w, h)
+
+
 @dataclass
 class DocumentMetadata:
     """Basic document-level metadata."""
 
     title: str = "Untitled Document"
     author: str = ""
+    subject: str = ""
     language: str = "en-US"
 
 
@@ -102,6 +137,7 @@ class WriterDocument:
         default_factory=lambda: [DocumentBlock(BlockType.PARAGRAPH, [TextRun("")])]
     )
     metadata: DocumentMetadata = field(default_factory=DocumentMetadata)
+    page_setup: PageSetup = field(default_factory=PageSetup)
 
     def plain_text(self) -> str:
         lines: list[str] = []

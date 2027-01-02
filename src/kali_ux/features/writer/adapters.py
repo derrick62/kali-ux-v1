@@ -21,6 +21,7 @@ from kali_ux.features.writer.model import (
     BlockType,
     DocumentBlock,
     DocumentMetadata,
+    PageSetup,
     TextAlignment,
     TextRun,
     TextStyle,
@@ -337,6 +338,13 @@ class MarkdownAdapter:
                 lines.append("---")
             elif block.block_type == BlockType.IMAGE:
                 lines.append(f"![{block.image_alt}]({block.image_path or ''})")
+            elif block.block_type == BlockType.TABLE and block.table_rows:
+                header = block.table_rows[0]
+                lines.append("| " + " | ".join(header) + " |")
+                lines.append("| " + " | ".join("---" for _ in header) + " |")
+                for row in block.table_rows[1:]:
+                    padded = list(row) + [""] * max(0, len(header) - len(row))
+                    lines.append("| " + " | ".join(padded[: len(header)]) + " |")
             else:
                 lines.append(rendered)
 
@@ -359,12 +367,19 @@ class _SemanticHtmlParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.title: str = "Untitled Document"
+        self.author: str = ""
+        self.subject: str = ""
+        self.language: str = "en-US"
+        self.page_setup = PageSetup()
         self.blocks: list[DocumentBlock] = []
         self._in_title = False
         self._in_body = False
         self._list_stack: list[BlockType] = []
         self._current_block: DocumentBlock | None = None
         self._style_stack: list[TextStyle] = [TextStyle()]
+        self._table_rows: list[list[str]] | None = None
+        self._current_row: list[str] | None = None
+        self._current_cell: list[str] | None = None
 
     def _current_style(self) -> TextStyle:
         return self._style_stack[-1]
@@ -403,6 +418,39 @@ class _SemanticHtmlParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs_list: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         attrs = dict(attrs_list)
+        if tag == "html" and attrs.get("lang"):
+            self.language = str(attrs["lang"])
+            return
+        if tag == "meta":
+            name = (attrs.get("name") or "").lower()
+            content = attrs.get("content") or ""
+            if name == "author":
+                self.author = content
+            elif name == "description":
+                self.subject = content
+            elif name == "kali-writer-paper" and content:
+                self.page_setup.paper_size = content
+            elif name == "kali-writer-orientation" and content in ("portrait", "landscape"):
+                self.page_setup.orientation = content
+            elif name == "kali-writer-header":
+                self.page_setup.header_text = content
+            elif name == "kali-writer-footer":
+                self.page_setup.footer_text = content
+            elif name == "kali-writer-page-numbers":
+                self.page_setup.show_page_numbers = content.lower() == "true"
+            elif name == "kali-writer-margins":
+                parts = content.split(",")
+                if len(parts) == 4:
+                    try:
+                        (
+                            self.page_setup.margin_top_pt,
+                            self.page_setup.margin_right_pt,
+                            self.page_setup.margin_bottom_pt,
+                            self.page_setup.margin_left_pt,
+                        ) = (float(p) for p in parts)
+                    except ValueError:
+                        pass
+            return
         if tag == "title":
             self._in_title = True
             return
@@ -410,6 +458,17 @@ class _SemanticHtmlParser(HTMLParser):
             self._in_body = True
             return
         if not self._in_body and tag in {"html", "head", "meta", "style", "link"}:
+            return
+
+        if tag == "table":
+            self._finish_block()
+            self._table_rows = []
+            return
+        if tag == "tr" and self._table_rows is not None:
+            self._current_row = []
+            return
+        if tag in {"td", "th"} and self._current_row is not None:
+            self._current_cell = []
             return
 
         if tag == "ul":
@@ -513,6 +572,16 @@ class _SemanticHtmlParser(HTMLParser):
         tag = tag.lower()
         if tag == "title":
             self._in_title = False
+        elif tag in {"td", "th"} and self._current_cell is not None and self._current_row is not None:
+            self._current_row.append("".join(self._current_cell).strip())
+            self._current_cell = None
+        elif tag == "tr" and self._current_row is not None and self._table_rows is not None:
+            self._table_rows.append(self._current_row)
+            self._current_row = None
+        elif tag == "table" and self._table_rows is not None:
+            if self._table_rows:
+                self.blocks.append(DocumentBlock(BlockType.TABLE, table_rows=self._table_rows))
+            self._table_rows = None
         elif tag == "body":
             self._finish_block()
             self._in_body = False
@@ -528,6 +597,9 @@ class _SemanticHtmlParser(HTMLParser):
             cleaned = data.strip()
             if cleaned:
                 self.title = cleaned
+            return
+        if self._current_cell is not None:
+            self._current_cell.append(data)
             return
         if self._current_block is not None:
             self._current_block.runs.append(TextRun(data, self._current_style()))
@@ -584,7 +656,13 @@ class HtmlAdapter:
         blocks = parser.blocks or [DocumentBlock(BlockType.PARAGRAPH, [TextRun("")])]
         doc = WriterDocument(
             blocks=blocks,
-            metadata=DocumentMetadata(title=parser.title or path.stem or "Untitled Document"),
+            metadata=DocumentMetadata(
+                title=parser.title or path.stem or "Untitled Document",
+                author=parser.author,
+                subject=parser.subject,
+                language=parser.language,
+            ),
+            page_setup=parser.page_setup,
         )
         return LoadResult(document=doc, format_key=self.info.key)
 
@@ -633,19 +711,57 @@ class HtmlAdapter:
                     src = html.escape(block.image_path or "", quote=True)
                     alt = html.escape(block.image_alt or "", quote=True)
                     body_parts.append(f'<img src="{src}" alt="{alt}" />')
+                elif block.block_type == BlockType.TABLE and block.table_rows:
+                    t_lines = ["<table>"]
+                    for r_idx, row in enumerate(block.table_rows):
+                        cell_tag = "th" if r_idx == 0 else "td"
+                        cells = "".join(
+                            f"<{cell_tag}>{html.escape(cell)}</{cell_tag}>" for cell in row
+                        )
+                        t_lines.append(f"  <tr>{cells}</tr>")
+                    t_lines.append("</table>")
+                    body_parts.append("\n".join(t_lines))
                 else:
                     body_parts.append(f"<p{attr_str}>{inner}</p>")
 
         close_list()
         title = html.escape(document.metadata.title or "Untitled Document")
         lang = html.escape(document.metadata.language or "en-US", quote=True)
+        ps = document.page_setup
+        margins = (
+            f"{ps.margin_top_pt:g},{ps.margin_right_pt:g},"
+            f"{ps.margin_bottom_pt:g},{ps.margin_left_pt:g}"
+        )
+        meta_tags = [
+            '  <meta charset="utf-8" />',
+            f"  <title>{title}</title>",
+            f'  <meta name="kali-writer-paper" content="{html.escape(ps.paper_size, quote=True)}" />',
+            f'  <meta name="kali-writer-orientation" content="{html.escape(ps.orientation, quote=True)}" />',
+            f'  <meta name="kali-writer-margins" content="{margins}" />',
+            f'  <meta name="kali-writer-page-numbers" content="{"true" if ps.show_page_numbers else "false"}" />',
+        ]
+        if document.metadata.author:
+            meta_tags.append(
+                f'  <meta name="author" content="{html.escape(document.metadata.author, quote=True)}" />'
+            )
+        if document.metadata.subject:
+            meta_tags.append(
+                f'  <meta name="description" content="{html.escape(document.metadata.subject, quote=True)}" />'
+            )
+        if ps.header_text:
+            meta_tags.append(
+                f'  <meta name="kali-writer-header" content="{html.escape(ps.header_text, quote=True)}" />'
+            )
+        if ps.footer_text:
+            meta_tags.append(
+                f'  <meta name="kali-writer-footer" content="{html.escape(ps.footer_text, quote=True)}" />'
+            )
         html_doc = (
             "<!DOCTYPE html>\n"
             f'<html lang="{lang}">\n'
             "<head>\n"
-            '  <meta charset="utf-8" />\n'
-            f"  <title>{title}</title>\n"
-            "</head>\n"
+            + "\n".join(meta_tags)
+            + "\n</head>\n"
             "<body>\n"
             + "\n".join(body_parts)
             + "\n</body>\n</html>\n"
@@ -660,6 +776,7 @@ class HtmlAdapter:
 _ODT_NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+    "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
     "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
     "fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
     "xlink": "http://www.w3.org/1999/xlink",
@@ -788,6 +905,19 @@ class OdtAdapter:
                         p = item.find("text:p", _ODT_NS)
                         if p is not None:
                             blocks.append(DocumentBlock(btype, extract_runs(p)))
+                elif local == "table":
+                    rows: list[list[str]] = []
+                    for tr in child.findall("table:table-row", _ODT_NS):
+                        row_cells: list[str] = []
+                        for tc in tr.findall("table:table-cell", _ODT_NS):
+                            cell_text = " ".join(
+                                "".join(p.itertext()) for p in tc.findall("text:p", _ODT_NS)
+                            ).strip()
+                            row_cells.append(cell_text)
+                        if row_cells:
+                            rows.append(row_cells)
+                    if rows:
+                        blocks.append(DocumentBlock(BlockType.TABLE, table_rows=rows))
 
         if not blocks:
             blocks = [DocumentBlock(BlockType.PARAGRAPH, [TextRun("")])]
@@ -903,6 +1033,14 @@ class OdtAdapter:
             elif block.block_type == BlockType.IMAGE:
                 p = ET.SubElement(office_text, f"{{{_ODT_NS['text']}}}p")
                 p.text = f"[Image: {block.image_alt or block.image_path or ''}]"
+            elif block.block_type == BlockType.TABLE and block.table_rows:
+                tbl = ET.SubElement(office_text, f"{{{_ODT_NS['table']}}}table")
+                for row in block.table_rows:
+                    tr = ET.SubElement(tbl, f"{{{_ODT_NS['table']}}}table-row")
+                    for cell in row:
+                        tc = ET.SubElement(tr, f"{{{_ODT_NS['table']}}}table-cell")
+                        p = ET.SubElement(tc, f"{{{_ODT_NS['text']}}}p")
+                        p.text = cell
             elif block.block_type == BlockType.PAGE_BREAK:
                 ET.SubElement(office_text, f"{{{_ODT_NS['text']}}}p")
             else:
@@ -959,12 +1097,21 @@ class FormatRegistry:
     def __init__(self, adapters: tuple[DocumentFormatAdapter, ...] | None = None) -> None:
         self._by_key: dict[str, DocumentFormatAdapter] = {}
         self._by_ext: dict[str, DocumentFormatAdapter] = {}
-        for adapter in adapters or (
-            HtmlAdapter(),
-            OdtAdapter(),
-            MarkdownAdapter(),
-            PlainTextAdapter(),
-        ):
+        if adapters is None:
+            from kali_ux.features.writer.docx_adapter import DocxAdapter
+            from kali_ux.features.writer.rtf_adapter import RtfAdapter
+
+            default_adapters: tuple[DocumentFormatAdapter, ...] = (
+                DocxAdapter(),
+                OdtAdapter(),
+                HtmlAdapter(),
+                RtfAdapter(),
+                MarkdownAdapter(),
+                PlainTextAdapter(),
+            )
+        else:
+            default_adapters = adapters
+        for adapter in default_adapters:
             self.register(adapter)
 
     def register(self, adapter: DocumentFormatAdapter) -> None:

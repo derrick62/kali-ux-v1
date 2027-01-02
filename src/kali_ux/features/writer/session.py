@@ -150,6 +150,24 @@ class WriterSessionController:
         self.last_warnings = []
         return SessionOutcome(ok=True)
 
+    def new_from_template(self, template_key: str) -> SessionOutcome:
+        """Create a new unsaved document populated from a built-in starter template."""
+        from kali_ux.features.writer.templates import create_from_template
+
+        try:
+            doc = create_from_template(template_key)
+        except KeyError as exc:
+            err = format_actionable_error(exc, action="create")
+            return SessionOutcome(ok=False, error=err)
+
+        self.recovery.clear_snapshot(self.session_id)
+        self.session_id = self.recovery.new_session_id()
+        self.document = doc
+        self.state_machine = DocumentStateMachine()
+        self.history.reset(self.document)
+        self.last_warnings = []
+        return SessionOutcome(ok=True)
+
     def open_document(self, path: Path) -> SessionOutcome:
         """Load a document from disk into the active session."""
         target = path.expanduser()
