@@ -203,13 +203,31 @@ def rename_stem_selection_end(name: str, *, is_dir: bool = False) -> int:
     return dot
 
 
-def find_type_ahead_index(items: list[FileItem], prefix: str) -> int | None:
-    """Return the index of the first item whose name starts with prefix (case-insensitive)."""
-    cleaned = prefix.strip().lower()
-    if not cleaned:
+def find_type_ahead_index(
+    items: list[FileItem],
+    prefix: str,
+    *,
+    start_index: int | None = None,
+    cycle: bool = False,
+) -> int | None:
+    """Return the index of the matching item whose name starts with prefix (case-insensitive).
+
+    Preserves spaces inside ``prefix`` so multi-word filenames can be typed.
+    When ``cycle=True`` and ``start_index`` is given, searches after ``start_index``
+    wrapping around so repeated single-letter presses cycle through all matches.
+    """
+    if not prefix or not prefix.strip() or not items:
+        return None
+    needle = prefix.lower()
+    count = len(items)
+    if cycle and start_index is not None and 0 <= start_index < count:
+        for offset in range(1, count + 1):
+            idx = (start_index + offset) % count
+            if items[idx].name.lower().startswith(needle):
+                return idx
         return None
     for idx, item in enumerate(items):
-        if item.name.lower().startswith(cleaned):
+        if item.name.lower().startswith(needle):
             return idx
     return None
 
@@ -289,9 +307,13 @@ class TabState:
     sort_key: SortKey = SortKey.NAME
     sort_descending: bool = False
     search_query: str = ""
+    search_results: list[FileItem] | None = None
+    search_in_progress: bool = False
     scroll_offset: float = 0.0
     scroll_positions: dict[str, float] = field(default_factory=dict)
     pending_focus_uri: str | None = None
+    pending_select_uris: tuple[str, ...] = ()
+    pending_inline_rename_uri: str | None = None
     load_state: TabLoadState = TabLoadState.IDLE
     error_message: str | None = None
     items: list[FileItem] = field(default_factory=list)
@@ -340,7 +362,11 @@ class TabState:
         self.location = target
         self.selection.clear()
         self.search_query = ""
+        self.search_results = None
+        self.search_in_progress = False
         self.pending_focus_uri = self._direct_child_toward(target, previous)
+        self.pending_select_uris = ()
+        self.pending_inline_rename_uri = None
         self.scroll_offset = self.scroll_positions.get(target.uri, 0.0)
         self.error_message = None
         self.load_state = TabLoadState.LOADING if not target.is_virtual else TabLoadState.READY
@@ -356,7 +382,11 @@ class TabState:
         self.location = self.back_stack.pop()
         self.selection.clear()
         self.search_query = ""
+        self.search_results = None
+        self.search_in_progress = False
         self.pending_focus_uri = self._direct_child_toward(self.location, previous)
+        self.pending_select_uris = ()
+        self.pending_inline_rename_uri = None
         self.scroll_offset = self.scroll_positions.get(self.location.uri, 0.0)
         self.error_message = None
         return True
@@ -370,7 +400,11 @@ class TabState:
         self.location = self.forward_stack.pop()
         self.selection.clear()
         self.search_query = ""
+        self.search_results = None
+        self.search_in_progress = False
         self.pending_focus_uri = None
+        self.pending_select_uris = ()
+        self.pending_inline_rename_uri = None
         self.scroll_offset = self.scroll_positions.get(self.location.uri, 0.0)
         self.error_message = None
         return True
@@ -390,12 +424,43 @@ class TabState:
             descending=self.sort_descending,
         )
         valid_uris = {item.uri for item in self.items}
-        if self.pending_focus_uri and self.pending_focus_uri in valid_uris:
+        if self.pending_select_uris:
+            matched = [uri for uri in self.pending_select_uris if uri in valid_uris]
+            self.pending_select_uris = ()
+            if matched:
+                self.selection = matched
+                self.pending_focus_uri = matched[0]
+            elif self.pending_focus_uri and self.pending_focus_uri in valid_uris:
+                self.selection = [self.pending_focus_uri]
+            else:
+                self.selection = [uri for uri in self.selection if uri in valid_uris]
+        elif self.pending_focus_uri and self.pending_focus_uri in valid_uris:
             self.selection = [self.pending_focus_uri]
         else:
             self.selection = [uri for uri in self.selection if uri in valid_uris]
         self.error_message = None
         self.load_state = TabLoadState.EMPTY if not self.items else TabLoadState.READY
+
+    def neighbor_after_removal(self, removed_uris: list[str] | tuple[str, ...]) -> str | None:
+        """Return the URI of the best neighboring item to select after removing items."""
+        visible = self.visible_items()
+        if not visible or not removed_uris:
+            return None
+        removed = set(removed_uris)
+        first_idx: int | None = None
+        for idx, item in enumerate(visible):
+            if item.uri in removed:
+                first_idx = idx
+                break
+        if first_idx is None:
+            return None
+        for idx in range(first_idx + 1, len(visible)):
+            if visible[idx].uri not in removed:
+                return visible[idx].uri
+        for idx in range(first_idx - 1, -1, -1):
+            if visible[idx].uri not in removed:
+                return visible[idx].uri
+        return None
 
     def set_sort(self, sort_key: SortKey, *, descending: bool | None = None) -> None:
         """Update sort key/order for this tab and re-sort loaded items."""
@@ -437,15 +502,34 @@ class TabState:
         self.selection.clear()
 
     def set_search_query(self, query: str) -> list[FileItem]:
-        """Set folder-scoped live search filter and prune selection to visible matches."""
+        """Set live search filter and prune selection to visible matches."""
         self.search_query = query
+        if not query.strip():
+            self.search_results = None
+            self.search_in_progress = False
+        else:
+            # Start with immediate current-folder matches until recursive results arrive.
+            self.search_results = None
         visible = self.visible_items()
         visible_uris = {item.uri for item in visible}
         self.selection = [uri for uri in self.selection if uri in visible_uris]
         return visible
 
+    def set_search_results(self, items: list[FileItem], *, in_progress: bool = False) -> None:
+        """Replace recursive search results (sorted by tab sort settings)."""
+        self.search_results = sort_file_items(
+            list(items),
+            sort_key=self.sort_key,
+            descending=self.sort_descending,
+        )
+        self.search_in_progress = in_progress
+        visible_uris = {item.uri for item in self.search_results}
+        self.selection = [uri for uri in self.selection if uri in visible_uris]
+
     def visible_items(self) -> list[FileItem]:
         """Return currently loaded items filtered by this tab's live search query."""
+        if self.search_query.strip() and self.search_results is not None:
+            return list(self.search_results)
         return filter_file_items(self.items, self.search_query)
 
     def select_all(self) -> None:
@@ -455,6 +539,9 @@ class TabState:
     def selected_items(self) -> list[FileItem]:
         """Return FileItem objects matching the current selection order."""
         by_uri = {item.uri: item for item in self.items}
+        if self.search_results:
+            for item in self.search_results:
+                by_uri.setdefault(item.uri, item)
         return [by_uri[uri] for uri in self.selection if uri in by_uri]
 
     def breadcrumbs(self) -> list[BreadcrumbSegment]:

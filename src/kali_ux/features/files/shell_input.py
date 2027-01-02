@@ -263,6 +263,11 @@ class FilesInputMixin:
             ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
             shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
             is_icons = tab is not None and tab.view_mode == ViewMode.ICONS
+            if not is_icons and widget is not None and self._is_list_row_blank_area(container, widget, event):
+                coords = widget.translate_coordinates(self._dir_listbox, int(event.x), int(event.y))
+                pt = (float(coords[0]), float(coords[1])) if coords is not None else (event.x, event.y)
+                self._begin_list_rubber_band(pt, preserve_selection=(ctrl or shift))
+                return True
             idx = container.get_index()
             if shift and self._selection_anchor_index is not None:
                 lo, hi = sorted((self._selection_anchor_index, idx))
@@ -321,17 +326,180 @@ class FilesInputMixin:
             return True
         return False
 
+    def _is_list_row_blank_area(self, row, event_widget, event) -> bool:
+        """Return True if a List-view click landed on blank row padding or non-name columns."""
+        name_lbl = getattr(row, "_kali_name_lbl", None)
+        if name_lbl is None:
+            return False
+        try:
+            coords = name_lbl.translate_coordinates(event_widget, 0, 0)
+            if coords is None:
+                return False
+            lbl_x, _lbl_y = coords
+            layout = name_lbl.get_layout()
+            text_w = layout.get_pixel_size()[0] if layout is not None else name_lbl.get_allocated_width()
+            # Include a small cushion for emblem icons beside the filename.
+            hit_end = lbl_x + text_w + 28
+            return float(event.x) > float(hit_end)
+        except Exception:
+            return False
+
+    def _begin_list_rubber_band(self, pt: tuple[float, float], *, preserve_selection: bool) -> None:
+        if preserve_selection:
+            self._list_rubber_base = set(self._dir_listbox.get_selected_rows())
+        else:
+            self._list_rubber_base = set()
+            self._dir_listbox.unselect_all()
+            self._selection_anchor_index = None
+        self._list_rubber_start = pt
+        self._list_rubber_current = pt
+        self._dir_listbox.queue_draw()
+
+    def _update_list_rubber_selection(self) -> None:
+        if self._list_rubber_start is None or self._list_rubber_current is None:
+            return
+        x1, y1 = self._list_rubber_start
+        x2, y2 = self._list_rubber_current
+        ry1, ry2 = min(y1, y2), max(y1, y2)
+        if abs(x2 - x1) < 6 and (ry2 - ry1) < 6:
+            return
+        for row in self._dir_listbox.get_children():
+            alloc = row.get_allocation()
+            in_box = alloc.y < ry2 and (alloc.y + alloc.height) > ry1
+            if in_box or row in self._list_rubber_base:
+                self._dir_listbox.select_row(row)
+            else:
+                self._dir_listbox.unselect_row(row)
+
+    def _update_icons_rubber_selection(self) -> None:
+        if self._rubber_band_start is None or self._rubber_band_current is None:
+            return
+        x1, y1 = self._rubber_band_start
+        x2, y2 = self._rubber_band_current
+        rx1, rx2 = min(x1, x2), max(x1, x2)
+        ry1, ry2 = min(y1, y2), max(y1, y2)
+        if (rx2 - rx1) < 6 and (ry2 - ry1) < 6:
+            return
+        fb_alloc = self._icons_flowbox.get_allocation()
+        for child in self._icons_flowbox.get_children():
+            alloc = child.get_allocation()
+            cx = alloc.x + fb_alloc.x
+            cy = alloc.y + fb_alloc.y
+            intersects = (
+                cx < rx2
+                and (cx + alloc.width) > rx1
+                and cy < ry2
+                and (cy + alloc.height) > ry1
+            )
+            if intersects or child in self._icons_rubber_base:
+                self._icons_flowbox.select_child(child)
+            else:
+                self._icons_flowbox.unselect_child(child)
+
+    def _start_rubber_autoscroll(self, mode: str) -> None:
+        self._rubber_scroll_mode = mode
+        if self._rubber_scroll_timer_id is None:
+            self._rubber_scroll_timer_id = self._GLib.timeout_add(
+                30, self._tick_rubber_autoscroll
+            )
+
+    def _stop_rubber_autoscroll(self) -> None:
+        self._rubber_scroll_mode = None
+        if self._rubber_scroll_timer_id is not None:
+            try:
+                self._GLib.source_remove(self._rubber_scroll_timer_id)
+            except Exception:
+                pass
+            self._rubber_scroll_timer_id = None
+
+    def _tick_rubber_autoscroll(self) -> bool:
+        mode = self._rubber_scroll_mode
+        if mode == "list":
+            if self._list_rubber_start is None or self._list_rubber_current is None:
+                self._rubber_scroll_timer_id = None
+                self._rubber_scroll_mode = None
+                return False
+            scroll = self._dir_scroll
+            cur_x, cur_y = self._list_rubber_current
+        elif mode == "icons":
+            if self._rubber_band_start is None or self._rubber_band_current is None:
+                self._rubber_scroll_timer_id = None
+                self._rubber_scroll_mode = None
+                return False
+            scroll = self._icons_scroll
+            cur_x, cur_y = self._rubber_band_current
+        else:
+            self._rubber_scroll_timer_id = None
+            return False
+
+        vadj = scroll.get_vadjustment()
+        if vadj is None:
+            self._rubber_scroll_timer_id = None
+            self._rubber_scroll_mode = None
+            return False
+
+        margin = 28.0
+        val = vadj.get_value()
+        page = vadj.get_page_size()
+        upper = max(val, vadj.get_upper() - page)
+        view_y = cur_y - val
+        step = 0.0
+        if view_y < margin and val > 0:
+            ratio = min(1.0, (margin - view_y) / margin)
+            step = -max(4.0, 18.0 * ratio)
+        elif view_y > (page - margin) and val < upper:
+            ratio = min(1.0, (view_y - (page - margin)) / margin)
+            step = max(4.0, 18.0 * ratio)
+
+        if step == 0.0:
+            self._rubber_scroll_timer_id = None
+            self._rubber_scroll_mode = None
+            return False
+
+        new_val = max(0.0, min(upper, val + step))
+        delta = new_val - val
+        if delta == 0.0:
+            self._rubber_scroll_timer_id = None
+            self._rubber_scroll_mode = None
+            return False
+        vadj.set_value(new_val)
+        if mode == "list":
+            self._list_rubber_current = (cur_x, cur_y + delta)
+            self._dir_listbox.queue_draw()
+            self._update_list_rubber_selection()
+        else:
+            self._rubber_band_current = (cur_x, cur_y + delta)
+            self._icons_canvas.queue_draw()
+            self._update_icons_rubber_selection()
+        return True
+
+    def _maybe_autoscroll_rubber(self, mode: str, cur_y: float) -> None:
+        scroll = self._dir_scroll if mode == "list" else self._icons_scroll
+        vadj = scroll.get_vadjustment()
+        if vadj is None:
+            return
+        margin = 28.0
+        val = vadj.get_value()
+        page = vadj.get_page_size()
+        view_y = cur_y - val
+        if view_y < margin or view_y > (page - margin):
+            self._start_rubber_autoscroll(mode)
+        else:
+            self._stop_rubber_autoscroll()
+
     def _on_list_bg_button_press(self, listbox, event) -> bool:
         row = listbox.get_row_at_y(int(event.y))
         if row is not None:
             return False
-        listbox.unselect_all()
-        self._selection_anchor_index = None
+        Gdk = self._Gdk
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
         if event.button == 1:
-            self._list_rubber_start = (event.x, event.y)
-            self._list_rubber_current = (event.x, event.y)
-            listbox.queue_draw()
+            self._begin_list_rubber_band((event.x, event.y), preserve_selection=(ctrl or shift))
             return True
+        if not ctrl and not shift:
+            listbox.unselect_all()
+            self._selection_anchor_index = None
         if event.button == 3:
             self._show_context_menu(listbox, None, pointer_pos=(event.x, event.y))
             return True
@@ -343,26 +511,22 @@ class FilesInputMixin:
         if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
             self._list_rubber_start = None
             self._list_rubber_current = None
+            self._list_rubber_base = set()
+            self._stop_rubber_autoscroll()
             listbox.queue_draw()
             return False
         self._list_rubber_current = (event.x, event.y)
         listbox.queue_draw()
-        x1, y1 = self._list_rubber_start
-        ry1, ry2 = min(y1, event.y), max(y1, event.y)
-        if abs(event.x - x1) < 6 and (ry2 - ry1) < 6:
-            return False
-        for row in listbox.get_children():
-            alloc = row.get_allocation()
-            if alloc.y < ry2 and (alloc.y + alloc.height) > ry1:
-                listbox.select_row(row)
-            else:
-                listbox.unselect_row(row)
+        self._update_list_rubber_selection()
+        self._maybe_autoscroll_rubber("list", float(event.y))
         return True
 
     def _on_list_release(self, listbox, _event) -> bool:
+        self._stop_rubber_autoscroll()
         if self._list_rubber_start is not None:
             self._list_rubber_start = None
             self._list_rubber_current = None
+            self._list_rubber_base = set()
             listbox.queue_draw()
         if self._pending_single_select is not None:
             container, is_icons = self._pending_single_select
@@ -382,8 +546,15 @@ class FilesInputMixin:
             fx, fy = coords
             if self._icons_flowbox.get_child_at_pos(int(fx), int(fy)) is not None:
                 return False
-        self._icons_flowbox.unselect_all()
-        self._selection_anchor_index = None
+        Gdk = self._Gdk
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        if ctrl or shift:
+            self._icons_rubber_base = set(self._icons_flowbox.get_selected_children())
+        else:
+            self._icons_rubber_base = set()
+            self._icons_flowbox.unselect_all()
+            self._selection_anchor_index = None
         if event.button == 1:
             self._rubber_band_start = (event.x, event.y)
             self._rubber_band_current = (event.x, event.y)
@@ -400,8 +571,15 @@ class FilesInputMixin:
             self._rubber_band_start = None
             self._rubber_band_current = None
             return False
-        flowbox.unselect_all()
-        self._selection_anchor_index = None
+        Gdk = self._Gdk
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        if ctrl or shift:
+            self._icons_rubber_base = set(flowbox.get_selected_children())
+        else:
+            self._icons_rubber_base = set()
+            flowbox.unselect_all()
+            self._selection_anchor_index = None
         if event.button == 1:
             coords = flowbox.translate_coordinates(self._icons_canvas, int(event.x), int(event.y))
             pt = (float(coords[0]), float(coords[1])) if coords is not None else (event.x, event.y)
@@ -420,6 +598,8 @@ class FilesInputMixin:
         if not (event.state & self._Gdk.ModifierType.BUTTON1_MASK):
             self._rubber_band_start = None
             self._rubber_band_current = None
+            self._icons_rubber_base = set()
+            self._stop_rubber_autoscroll()
             self._icons_canvas.queue_draw()
             return False
         if widget is not self._icons_canvas:
@@ -429,33 +609,16 @@ class FilesInputMixin:
             cur = (event.x, event.y)
         self._rubber_band_current = cur
         self._icons_canvas.queue_draw()
-
-        x1, y1 = self._rubber_band_start
-        rx1, rx2 = min(x1, cur[0]), max(x1, cur[0])
-        ry1, ry2 = min(y1, cur[1]), max(y1, cur[1])
-        if (rx2 - rx1) < 6 and (ry2 - ry1) < 6:
-            return False
-        fb_alloc = self._icons_flowbox.get_allocation()
-        for child in self._icons_flowbox.get_children():
-            alloc = child.get_allocation()
-            cx = alloc.x + fb_alloc.x
-            cy = alloc.y + fb_alloc.y
-            intersects = (
-                cx < rx2
-                and (cx + alloc.width) > rx1
-                and cy < ry2
-                and (cy + alloc.height) > ry1
-            )
-            if intersects:
-                self._icons_flowbox.select_child(child)
-            else:
-                self._icons_flowbox.unselect_child(child)
+        self._update_icons_rubber_selection()
+        self._maybe_autoscroll_rubber("icons", float(cur[1]))
         return True
 
     def _on_icons_release(self, _widget, _event) -> bool:
+        self._stop_rubber_autoscroll()
         if self._rubber_band_start is not None:
             self._rubber_band_start = None
             self._rubber_band_current = None
+            self._icons_rubber_base = set()
             self._icons_canvas.queue_draw()
         if self._pending_single_select is not None:
             container, is_icons = self._pending_single_select
@@ -514,12 +677,12 @@ class FilesInputMixin:
         tab = self.model.active_tab
         if tab is None:
             return
-        selected = [
-            child._kali_item.uri
-            for child in flowbox.get_selected_children()
-            if hasattr(child, "_kali_item")
+        selected_children = [
+            child for child in flowbox.get_selected_children() if hasattr(child, "_kali_item")
         ]
-        tab.set_selection(selected)
+        if len(selected_children) == 1 and self._rubber_band_start is None:
+            self._selection_anchor_index = selected_children[0].get_index()
+        tab.set_selection([child._kali_item.uri for child in selected_children])
         self._render_action_bar()
         self._render_details_pane()
         self._render_status()
@@ -537,12 +700,12 @@ class FilesInputMixin:
         tab = self.model.active_tab
         if tab is None:
             return
-        selected = [
-            row._kali_item.uri
-            for row in listbox.get_selected_rows()
-            if hasattr(row, "_kali_item")
+        selected_rows = [
+            row for row in listbox.get_selected_rows() if hasattr(row, "_kali_item")
         ]
-        tab.set_selection(selected)
+        if len(selected_rows) == 1 and self._list_rubber_start is None:
+            self._selection_anchor_index = selected_rows[0].get_index()
+        tab.set_selection([row._kali_item.uri for row in selected_rows])
         self._render_action_bar()
         self._render_details_pane()
         self._render_status()
@@ -579,7 +742,10 @@ class FilesInputMixin:
             self.controller.toggle_hidden()
             return True
         if not in_text_input:
-            if ctrl and key in (Gdk.KEY_z, Gdk.KEY_Z):
+            if ctrl and (key in (Gdk.KEY_y, Gdk.KEY_Y) or (shift and key in (Gdk.KEY_z, Gdk.KEY_Z))):
+                self.controller.redo_last_async()
+                return True
+            if ctrl and not shift and key in (Gdk.KEY_z, Gdk.KEY_Z):
                 self.controller.undo_last_async()
                 return True
             if ctrl and shift and key in (Gdk.KEY_n, Gdk.KEY_N):
@@ -614,7 +780,7 @@ class FilesInputMixin:
                 return True
             if not ctrl and not alt:
                 ch = chr(Gdk.keyval_to_unicode(key)) if Gdk.keyval_to_unicode(key) else ""
-                if ch and ch.isprintable() and not ch.isspace():
+                if ch and ch.isprintable() and (not ch.isspace() or (ch == " " and bool(self._type_ahead_buf))):
                     self._handle_type_ahead(ch)
                     return True
             if ctrl and key in (Gdk.KEY_a, Gdk.KEY_A):
@@ -670,6 +836,7 @@ class FilesInputMixin:
         tab = self.model.active_tab
         if tab is None or tab.location.uri == HOME_URI:
             return
+        prev_buf = self._type_ahead_buf
         self._type_ahead_buf += ch
         if self._type_ahead_timer_id is not None:
             try:
@@ -679,20 +846,40 @@ class FilesInputMixin:
         self._type_ahead_timer_id = self._GLib.timeout_add(1000, self._clear_type_ahead)
 
         visible = tab.visible_items()
+        current_idx: int | None = None
+        if tab.selection:
+            first_sel = tab.selection[0]
+            for i, it in enumerate(visible):
+                if it.uri == first_sel:
+                    current_idx = i
+                    break
+
         idx = find_type_ahead_index(visible, self._type_ahead_buf)
+        # If the user presses the same letter repeatedly (e.g. 'a', 'a') and no item
+        # starts with 'aa', cycle through all items starting with 'a' from current position.
+        if (
+            idx is None
+            and prev_buf
+            and set(self._type_ahead_buf.lower()) == {ch.lower()}
+        ):
+            self._type_ahead_buf = ch
+            idx = find_type_ahead_index(visible, ch, start_index=current_idx, cycle=True)
         if idx is None:
             return
+        self._selection_anchor_index = idx
         if tab.view_mode == ViewMode.ICONS:
             children = self._icons_flowbox.get_children()
             if idx < len(children):
                 self._icons_flowbox.unselect_all()
                 self._icons_flowbox.select_child(children[idx])
+                self._scroll_widget_into_view(self._icons_scroll, children[idx])
                 children[idx].grab_focus()
         else:
             row = self._dir_listbox.get_row_at_index(idx)
             if row is not None:
                 self._dir_listbox.unselect_all()
                 self._dir_listbox.select_row(row)
+                self._scroll_widget_into_view(self._dir_scroll, row)
                 row.grab_focus()
 
     def _clear_type_ahead(self) -> bool:

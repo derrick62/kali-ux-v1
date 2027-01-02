@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from kali_ux.features.files.archives import compress_items, extract_archive
@@ -19,6 +19,7 @@ from kali_ux.features.files.operations import (
     OperationStatus,
     UndoRecord,
     compute_action_availability,
+    unique_new_folder_name,
 )
 
 
@@ -27,14 +28,20 @@ class FilesOperationsControllerMixin:
 
     def action_availability(self) -> ActionAvailability:
         """Compute which file actions are currently enabled."""
+        active_ops = [p.operation for p in self.active_operation_list()]
         return compute_action_availability(
             self.model.active_tab,
             self._effective_clipboard(),
-            busy=(self.active_progress is not None),
+            active_operations=active_ops,
         )
 
     def cancel_active_operation(self) -> None:
-        """Cancel any in-flight file copy/move/trash operation."""
+        """Cancel all in-flight file operations."""
+        for cancel in list(self._operation_cancellables.values()):
+            try:
+                cancel.cancel()
+            except Exception:
+                pass
         if self._active_op_cancellable is not None:
             try:
                 self._active_op_cancellable.cancel()
@@ -57,6 +64,7 @@ class FilesOperationsControllerMixin:
         self,
         name: str,
         *,
+        inline_rename: bool = False,
         on_done: Callable[[OperationResult], None] | None = None,
     ) -> None:
         """Create a folder off the GTK main thread via run_operation_async."""
@@ -70,11 +78,13 @@ class FilesOperationsControllerMixin:
                 on_done(res)
             return
         parent_uri = tab.location.uri
-        self.active_progress = OperationProgress(
-            operation="create folder",
-            current_index=1,
-            total_items=1,
-            current_name=name.strip(),
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="create folder",
+                current_index=1,
+                total_items=1,
+                current_name=name.strip(),
+            )
         )
         self.transient_error = None
         self._notify()
@@ -86,16 +96,42 @@ class FilesOperationsControllerMixin:
             return backend.create_folder(parent_uri, name)
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
-            self._handle_operation_result(result)
+            self._finish_operation_job(job_id)
+            rename_uri = (
+                result.affected_uris[0]
+                if (inline_rename and result.status == OperationStatus.COMPLETED and result.affected_uris)
+                else None
+            )
+            self._handle_operation_result(result, inline_rename_uri=rename_uri)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker,
             on_complete=_on_complete,
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
+
+    def create_new_folder_inline_async(
+        self,
+        *,
+        base_name: str = "New folder",
+        on_done: Callable[[OperationResult], None] | None = None,
+    ) -> None:
+        """Explorer-style New Folder: create a unique 'New folder', select it, and open inline rename."""
+        tab = self.model.active_tab
+        if tab is None or not self.action_availability().can_create_folder:
+            res = OperationResult(
+                status=OperationStatus.FAILED,
+                error_message="Cannot create a folder in this location.",
+            )
+            if on_done is not None:
+                on_done(res)
+            return
+        existing = {item.name for item in tab.items}
+        folder_name = unique_new_folder_name(existing, base=base_name)
+        self.create_folder_async(folder_name, inline_rename=True, on_done=on_done)
 
     def create_file_async(
         self,
@@ -114,11 +150,13 @@ class FilesOperationsControllerMixin:
                 on_done(res)
             return
         parent_uri = tab.location.uri
-        self.active_progress = OperationProgress(
-            operation="create file",
-            current_index=1,
-            total_items=1,
-            current_name=name.strip(),
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="create file",
+                current_index=1,
+                total_items=1,
+                current_name=name.strip(),
+            )
         )
         self.transient_error = None
         self._notify()
@@ -133,15 +171,16 @@ class FilesOperationsControllerMixin:
             )
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = f"Created '{name.strip()}'"
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+        cancel = run_operation_async(_worker, on_complete=_on_complete)
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def rename_selected(self, new_name: str) -> OperationResult:
         """Synchronous rename helper (used in headless tests; GTK UI uses rename_selected_async)."""
@@ -163,6 +202,7 @@ class FilesOperationsControllerMixin:
                     target_value=old_name,
                 )
             )
+            self.redo_stack.clear()
         self._handle_operation_result(result)
         return result
 
@@ -184,11 +224,13 @@ class FilesOperationsControllerMixin:
             return
         target_uri = tab.selection[0]
         old_name = Location.from_uri(target_uri).label
-        self.active_progress = OperationProgress(
-            operation="rename",
-            current_index=1,
-            total_items=1,
-            current_name=new_name.strip(),
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="rename",
+                current_index=1,
+                total_items=1,
+                current_name=new_name.strip(),
+            )
         )
         self.transient_error = None
         self._notify()
@@ -200,8 +242,7 @@ class FilesOperationsControllerMixin:
             return backend.rename(target_uri, new_name)
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED and result.affected_uris:
                 self.undo_stack.append(
                     UndoRecord(
@@ -211,14 +252,17 @@ class FilesOperationsControllerMixin:
                         target_value=old_name,
                     )
                 )
+                self.redo_stack.clear()
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker,
             on_complete=_on_complete,
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def duplicate_selected(self) -> OperationResult:
         """Synchronous duplicate helper (creates a KEEP_BOTH copy in the active folder)."""
@@ -270,11 +314,13 @@ class FilesOperationsControllerMixin:
         target_dir = dest_dir_uri or (tab.location.uri if tab is not None else None)
         if not target_dir or target_dir == HOME_URI:
             return
-        self.active_progress = OperationProgress(
-            operation="create link",
-            current_index=1,
-            total_items=1,
-            current_name=Location.from_uri(target_uri).label,
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="create link",
+                current_index=1,
+                total_items=1,
+                current_name=Location.from_uri(target_uri).label,
+            )
         )
         self._notify()
 
@@ -288,15 +334,16 @@ class FilesOperationsControllerMixin:
             )
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = "Created symbolic link"
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+        cancel = run_operation_async(_worker, on_complete=_on_complete)
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def compress_selected_async(
         self,
@@ -311,11 +358,13 @@ class FilesOperationsControllerMixin:
             return
         uris = list(tab.selection)
         dest_path = Path(tab.location.posix_path) / archive_name
-        self.active_progress = OperationProgress(
-            operation="compress",
-            current_index=0,
-            total_items=len(uris),
-            current_name=archive_name,
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="compress",
+                current_index=0,
+                total_items=len(uris),
+                current_name=archive_name,
+            )
         )
         self.transient_error = None
         self._notify()
@@ -330,21 +379,22 @@ class FilesOperationsControllerMixin:
             )
 
         def _on_progress(prog: OperationProgress) -> None:
-            self.active_progress = prog
+            self._update_operation_job(job_id, prog)
             self._notify()
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = f"Created {archive_name}"
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker, on_progress=_on_progress, on_complete=_on_complete
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def extract_archive_async(
         self,
@@ -354,11 +404,13 @@ class FilesOperationsControllerMixin:
         on_done: Callable[[OperationResult], None] | None = None,
     ) -> None:
         """Extract an archive asynchronously using our built-in Transfer Card."""
-        self.active_progress = OperationProgress(
-            operation="extract",
-            current_index=0,
-            total_items=1,
-            current_name=Location.from_uri(archive_uri).label,
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="extract",
+                current_index=0,
+                total_items=1,
+                current_name=Location.from_uri(archive_uri).label,
+            )
         )
         self.transient_error = None
         self._notify()
@@ -372,21 +424,22 @@ class FilesOperationsControllerMixin:
             )
 
         def _on_progress(prog: OperationProgress) -> None:
-            self.active_progress = prog
+            self._update_operation_job(job_id, prog)
             self._notify()
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = f"Extracted {Location.from_uri(archive_uri).label}"
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker, on_progress=_on_progress, on_complete=_on_complete
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def delete_permanently_selected_async(
         self,
@@ -403,11 +456,14 @@ class FilesOperationsControllerMixin:
                 on_done(res)
             return
         uris = list(tab.selection)
-        self.active_progress = OperationProgress(
-            operation="delete",
-            current_index=0,
-            total_items=len(uris),
-            current_name="",
+        neighbor = tab.neighbor_after_removal(uris)
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="delete",
+                current_index=0,
+                total_items=len(uris),
+                current_name="",
+            )
         )
         self.transient_error = None
         self._notify()
@@ -421,21 +477,25 @@ class FilesOperationsControllerMixin:
             return backend.move_to_trash(uris)
 
         def _on_progress(prog: OperationProgress) -> None:
-            self.active_progress = prog
+            self._update_operation_job(job_id, prog)
             self._notify()
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = f"Permanently deleted {len(result.affected_uris)} item(s)"
-            self._handle_operation_result(result)
+            self._handle_operation_result(
+                result,
+                select_uris=(neighbor,) if neighbor else (),
+            )
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker, on_progress=_on_progress, on_complete=_on_complete
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def restore_selected_from_trash_async(
         self,
@@ -446,11 +506,14 @@ class FilesOperationsControllerMixin:
         if tab is None or not self.action_availability().can_restore_from_trash:
             return
         uris = list(tab.selection)
-        self.active_progress = OperationProgress(
-            operation="restore",
-            current_index=0,
-            total_items=len(uris),
-            current_name="",
+        neighbor = tab.neighbor_after_removal(uris)
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="restore",
+                current_index=0,
+                total_items=len(uris),
+                current_name="",
+            )
         )
         self._notify()
 
@@ -461,15 +524,19 @@ class FilesOperationsControllerMixin:
             return OperationResult(status=OperationStatus.FAILED, error_message="Trash unavailable.")
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = f"Restored {len(result.affected_uris)} item(s) from Trash"
-            self._handle_operation_result(result)
+            self._handle_operation_result(
+                result,
+                select_uris=(neighbor,) if neighbor else (),
+            )
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+        cancel = run_operation_async(_worker, on_complete=_on_complete)
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def empty_trash_async(
         self,
@@ -478,11 +545,13 @@ class FilesOperationsControllerMixin:
     ) -> None:
         if not self.action_availability().can_empty_trash:
             return
-        self.active_progress = OperationProgress(
-            operation="empty trash",
-            current_index=1,
-            total_items=1,
-            current_name="Trash",
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="empty trash",
+                current_index=1,
+                total_items=1,
+                current_name="Trash",
+            )
         )
         self._notify()
 
@@ -493,15 +562,16 @@ class FilesOperationsControllerMixin:
             return OperationResult(status=OperationStatus.FAILED, error_message="Trash unavailable.")
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if result.status == OperationStatus.COMPLETED:
                 self.status_notice = "Trash emptied"
-            self._handle_operation_result(result)
+            self._handle_operation_result(result, select_uris=())
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+        cancel = run_operation_async(_worker, on_complete=_on_complete)
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def trash_selected(self) -> OperationResult:
         """Synchronous trash helper (used in headless tests; GTK UI uses trash_selected_async)."""
@@ -511,8 +581,13 @@ class FilesOperationsControllerMixin:
                 status=OperationStatus.FAILED,
                 error_message="Select one or more items to move to Trash.",
             )
-        result = self.ops_backend.move_to_trash(list(tab.selection))
-        self._handle_operation_result(result)
+        uris = list(tab.selection)
+        neighbor = tab.neighbor_after_removal(uris)
+        result = self.ops_backend.move_to_trash(uris)
+        self._handle_operation_result(
+            result,
+            select_uris=(neighbor,) if neighbor else (),
+        )
         return result
 
     def trash_selected_async(
@@ -530,11 +605,14 @@ class FilesOperationsControllerMixin:
                 on_done(res)
             return
         uris = list(tab.selection)
-        self.active_progress = OperationProgress(
-            operation="trash",
-            current_index=0,
-            total_items=len(uris),
-            current_name="",
+        neighbor = tab.neighbor_after_removal(uris)
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="trash",
+                current_index=0,
+                total_items=len(uris),
+                current_name="",
+            )
         )
         self.transient_error = None
         self._notify()
@@ -550,26 +628,44 @@ class FilesOperationsControllerMixin:
             return backend.move_to_trash(uris)
 
         def _on_progress(prog: OperationProgress) -> None:
-            self.active_progress = prog
+            self._update_operation_job(job_id, prog)
             self._notify()
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
-            self._handle_operation_result(result)
+            self._finish_operation_job(job_id)
+            self._handle_operation_result(
+                result,
+                select_uris=(neighbor,) if neighbor else (),
+            )
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker,
             on_progress=_on_progress,
             on_complete=_on_complete,
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
-    def _handle_operation_result(self, result: OperationResult) -> None:
+    def _handle_operation_result(
+        self,
+        result: OperationResult,
+        *,
+        select_uris: Sequence[str] | None = None,
+        inline_rename_uri: str | None = None,
+    ) -> None:
         if result.status in (OperationStatus.COMPLETED, OperationStatus.PARTIAL):
             self.transient_error = result.error_message if result.status == OperationStatus.PARTIAL else None
-            self.refresh_active_tab()
+            target_select = (
+                select_uris
+                if select_uris is not None
+                else (result.affected_uris if result.affected_uris else None)
+            )
+            self.refresh_active_tab(
+                select_uris=target_select,
+                inline_rename_uri=inline_rename_uri,
+            )
         elif result.status == OperationStatus.CANCELLED:
             self.transient_error = "Operation cancelled."
             self.refresh_active_tab()

@@ -423,16 +423,13 @@ class FilesDialogsMixin:
     def _prompt_new_folder(self) -> None:
         if not self.controller.action_availability().can_create_folder:
             return
-        name = self._prompt_text_dialog("New Folder", "Folder name:", "")
-        if name is None:
-            return
 
         def _on_done(result: OperationResult) -> None:
             if result.status == OperationStatus.CONFLICT:
                 self.controller.transient_error = result.error_message
                 self._render_navigation_and_address()
 
-        self.controller.create_folder_async(name, on_done=_on_done)
+        self.controller.create_new_folder_inline_async(on_done=_on_done)
 
     def _prompt_new_file(self) -> None:
         if not self.controller.action_availability().can_create_folder:

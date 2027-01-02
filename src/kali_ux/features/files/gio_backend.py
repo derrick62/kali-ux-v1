@@ -27,11 +27,14 @@ from kali_ux.features.files.gio_directory import (
     ENUMERATE_CHUNK_SIZE,
     DirectoryLoadResult,
     OpenFileResult,
+    SearchCancelToken,
     _load_gio,
     classify_gio_error,
     describe_mime_type,
     enumerate_directory_async,
     resolve_mime_gicon,
+    search_directory_recursive,
+    search_directory_recursive_async,
     watch_directory,
 )
 from kali_ux.features.files.gio_operations import (
@@ -77,6 +80,7 @@ __all__ = [
     "GioFileOperationsBackend",
     "GioHomeDataProvider",
     "OpenFileResult",
+    "SearchCancelToken",
     "_copy_recursive_gio",
     "_delete_tree_gio",
     "_is_same_or_descendant",
@@ -101,6 +105,8 @@ __all__ = [
     "resolve_mime_gicon",
     "run_file_in_terminal",
     "run_operation_async",
+    "search_directory_recursive",
+    "search_directory_recursive_async",
     "set_default_app_for_mime",
     "watch_directory",
 ]

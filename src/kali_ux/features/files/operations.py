@@ -173,6 +173,7 @@ class OperationProgress:
     bytes_total: int = 0
     bytes_per_second: float = 0.0
     eta_seconds: float | None = None
+    job_id: str = ""
 
     @property
     def fraction(self) -> float:
@@ -262,18 +263,29 @@ def compute_action_availability(
     clipboard: FileClipboard,
     *,
     busy: bool = False,
+    active_operations: Sequence[str] = (),
 ) -> ActionAvailability:
-    """Derive which file actions are currently valid without implying unsupported capability."""
+    """Derive which file actions are currently valid without implying unsupported capability.
+
+    When ``busy=True`` is passed explicitly, all actions are disabled.
+    When ``active_operations`` is supplied (per-job operation queue), only
+    genuinely conflicting actions (such as emptying Trash while an empty-trash
+    job is already running) are disabled so users can keep copying, pasting,
+    renaming, and creating folders while background transfers run.
+    """
     if tab is None or busy:
         return ActionAvailability()
+
+    ops_lower = {op.lower() for op in active_operations}
 
     if tab.location.uri == TRASH_URI:
         sel_count = len(tab.selection)
         has_items = bool(tab.items)
+        emptying = "empty trash" in ops_lower
         return ActionAvailability(
-            can_permanent_delete=(sel_count >= 1),
-            can_restore_from_trash=(sel_count >= 1),
-            can_empty_trash=has_items,
+            can_permanent_delete=(sel_count >= 1 and not emptying),
+            can_restore_from_trash=(sel_count >= 1 and not emptying),
+            can_empty_trash=(has_items and not emptying),
         )
 
     is_writable_dir = (
@@ -294,6 +306,18 @@ def compute_action_availability(
         can_permanent_delete=(sel_count >= 1),
         can_open_terminal=(tab.location.posix_path is not None),
     )
+
+
+def unique_new_folder_name(existing_names: set[str], base: str = "New folder") -> str:
+    """Return a non-conflicting default folder name ('New folder', 'New folder (2)', ...)."""
+    if base not in existing_names:
+        return base
+    counter = 2
+    while True:
+        candidate = f"{base} ({counter})"
+        if candidate not in existing_names:
+            return candidate
+        counter += 1
 
 
 def is_same_folder_copy(

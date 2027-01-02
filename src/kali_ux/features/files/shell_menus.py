@@ -266,6 +266,19 @@ class FilesMenusMixin:
                 0,
             )
 
+            box.pack_start(
+                self._make_menu_row(
+                    "Redo last action",
+                    icon_name="edit-redo-symbolic",
+                    accel="Ctrl+Y",
+                    sensitive=self.controller.can_redo,
+                    on_click=lambda: (pop.popdown(), self.controller.redo_last_async()),
+                ),
+                False,
+                False,
+                0,
+            )
+
             box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 4)
 
             # Section 3: Open In

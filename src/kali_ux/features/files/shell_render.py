@@ -99,8 +99,11 @@ class FilesRenderMixin:
             ctx.remove_class("files-cmd-btn-active")
 
     def _render_progress(self) -> None:
-        prog = self.controller.active_progress
-        if prog is None:
+        Gtk, Pango = self._Gtk, self._Pango
+        jobs = self.controller.active_operation_list()
+        for child in self._progress_box.get_children():
+            child.destroy()
+        if not jobs:
             self._progress_box.hide()
             return
         verb_map = {
@@ -117,14 +120,51 @@ class FilesRenderMixin:
             "extract": "Extracting",
             "empty trash": "Emptying Trash",
             "undo": "Undoing",
+            "redo": "Redoing",
         }
-        verb = verb_map.get(prog.operation.lower(), prog.operation.capitalize())
-        name_part = f" — {prog.current_name}" if prog.current_name else ""
-        self._progress_label.set_text(
-            f"{verb} ({prog.current_index}/{prog.total_items}){name_part}"
-        )
-        self._progress_stats_label.set_text(format_transfer_summary(prog))
-        self._progress_bar.set_fraction(prog.fraction)
+        for prog in jobs:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("files-transfer-card")
+            prog_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            prog_top.pack_start(
+                Gtk.Image.new_from_icon_name("document-send-symbolic", Gtk.IconSize.MENU),
+                False,
+                False,
+                0,
+            )
+            verb = verb_map.get(prog.operation.lower(), prog.operation.capitalize())
+            name_part = f" — {prog.current_name}" if prog.current_name else ""
+            lbl = Gtk.Label(
+                label=f"{verb} ({prog.current_index}/{prog.total_items}){name_part}",
+                xalign=0.0,
+            )
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            stats_lbl = Gtk.Label(label=format_transfer_summary(prog), xalign=1.0)
+            stats_lbl.get_style_context().add_class("kali-ux-muted")
+            cancel_btn = Gtk.Button(label="Cancel")
+            cancel_btn.set_relief(Gtk.ReliefStyle.NONE)
+            cancel_btn.get_style_context().add_class("files-cmd-btn")
+            jid = prog.job_id
+            cancel_btn.connect(
+                "clicked",
+                lambda _w, job=jid: (
+                    self.controller.cancel_operation(job)
+                    if job
+                    else self.controller.cancel_active_operation()
+                ),
+            )
+            prog_top.pack_start(lbl, True, True, 0)
+            prog_top.pack_end(cancel_btn, False, False, 0)
+            prog_top.pack_end(stats_lbl, False, False, 6)
+
+            bar = Gtk.ProgressBar()
+            bar.get_style_context().add_class("files-transfer-bar")
+            bar.set_valign(Gtk.Align.CENTER)
+            bar.set_fraction(prog.fraction)
+
+            card.pack_start(prog_top, False, False, 0)
+            card.pack_start(bar, False, False, 0)
+            self._progress_box.pack_start(card, False, False, 0)
         self._progress_box.show_all()
 
     def _render_tabs(self) -> None:
@@ -371,7 +411,11 @@ class FilesRenderMixin:
             self.model.show_recent_on_home,
             len(self.controller.home_snapshot.pinned),
         )
-        if render_key == self._last_content_render_key and tab.pending_focus_uri is None:
+        if (
+            render_key == self._last_content_render_key
+            and tab.pending_focus_uri is None
+            and tab.pending_inline_rename_uri is None
+        ):
             return
         self._last_content_render_key = render_key
 
@@ -542,15 +586,21 @@ class FilesRenderMixin:
             else:
                 if focus_widget_holder:
                     target_w = focus_widget_holder[0]
+                    inline_rename_uri = tab.pending_inline_rename_uri if tab is not None else None
                     if tab is not None:
                         tab.pending_focus_uri = None
-                    GLib.idle_add(
-                        lambda w=target_w: (
-                            self._scroll_widget_into_view(self._icons_scroll, w),
-                            w.grab_focus(),
-                            False,
-                        )[2]
-                    )
+                        if inline_rename_uri == focus_uri:
+                            tab.pending_inline_rename_uri = None
+
+                    def _focus_icon_target(w=target_w, do_rename=(inline_rename_uri == focus_uri)) -> bool:
+                        self._scroll_widget_into_view(self._icons_scroll, w)
+                        w.grab_focus()
+                        self._selection_anchor_index = w.get_index()
+                        if do_rename and hasattr(w, "_kali_item"):
+                            self._begin_inline_rename(w._kali_item)
+                        return False
+
+                    GLib.idle_add(_focus_icon_target)
                 elif vadj is not None and saved_scroll > 0:
                     GLib.idle_add(
                         lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1]
@@ -936,15 +986,21 @@ class FilesRenderMixin:
             else:
                 if focus_widget_holder:
                     target_w = focus_widget_holder[0]
+                    inline_rename_uri = tab.pending_inline_rename_uri if tab is not None else None
                     if tab is not None:
                         tab.pending_focus_uri = None
-                    GLib.idle_add(
-                        lambda w=target_w: (
-                            self._scroll_widget_into_view(self._dir_scroll, w),
-                            w.grab_focus(),
-                            False,
-                        )[2]
-                    )
+                        if inline_rename_uri == focus_uri:
+                            tab.pending_inline_rename_uri = None
+
+                    def _focus_list_target(w=target_w, do_rename=(inline_rename_uri == focus_uri)) -> bool:
+                        self._scroll_widget_into_view(self._dir_scroll, w)
+                        w.grab_focus()
+                        self._selection_anchor_index = w.get_index()
+                        if do_rename and hasattr(w, "_kali_item"):
+                            self._begin_inline_rename(w._kali_item)
+                        return False
+
+                    GLib.idle_add(_focus_list_target)
                 elif vadj is not None and saved_scroll > 0:
                     GLib.idle_add(
                         lambda: (vadj.set_value(min(saved_scroll, vadj.get_upper())), False)[1]
@@ -978,7 +1034,12 @@ class FilesRenderMixin:
         visible = len(tab.visible_items())
         selected = len(tab.selection)
         if tab.search_query.strip():
-            base = f"{visible} of {total} items match"
+            if tab.search_in_progress:
+                base = f"Searching subfolders… ({visible} match{'es' if visible != 1 else ''})"
+            elif tab.search_results is not None:
+                base = f"{visible} match{'es' if visible != 1 else ''} in folder & subfolders"
+            else:
+                base = f"{visible} of {total} items match"
         else:
             base = f"{total} item{'' if total == 1 else 's'}"
         if selected:

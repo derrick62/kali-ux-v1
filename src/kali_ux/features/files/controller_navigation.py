@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from kali_ux.features.files.gio_backend import DirectoryLoadResult
+from collections.abc import Sequence
+
+from kali_ux.features.files.gio_backend import (
+    DirectoryLoadResult,
+    search_directory_recursive_async,
+)
 from kali_ux.features.files.model import (
     HOME_URI,
+    FileItem,
     IconZoom,
     Location,
     SortKey,
@@ -29,17 +35,71 @@ class FilesNavigationControllerMixin:
         self._notify()
         return zoom
 
+    def cancel_pending_search(self) -> None:
+        """Cancel any in-flight background recursive subfolder search."""
+        self._search_seq += 1
+        if self._active_search_token is not None:
+            try:
+                self._active_search_token.cancel()
+            except Exception:
+                pass
+            self._active_search_token = None
+        tab = self.model.active_tab
+        if tab is not None and tab.search_in_progress:
+            tab.search_in_progress = False
+
     def set_search_query(self, query: str) -> None:
-        """Apply folder-scoped live search filter to the active tab."""
+        """Apply immediate folder filter and launch cancellable recursive subfolder search."""
         tab = self.model.active_tab
         if tab is None:
             return
         if tab.search_query == query:
             return
+        self.cancel_pending_search()
         tab.set_search_query(query)
+        cleaned = query.strip()
+        if cleaned and tab.location.uri != HOME_URI and tab.location.posix_path is not None:
+            search_fn = self._recursive_search_loader
+            if search_fn is None and self._async_loader is not None:
+                search_fn = search_directory_recursive_async
+            if search_fn is not None:
+                seq = self._search_seq
+                tab_id = tab.tab_id
+                target_uri = tab.location.uri
+                tab.search_in_progress = True
+
+                def _on_batch(matches: list[FileItem], done: bool) -> None:
+                    if seq != self._search_seq:
+                        return
+                    current = self.model.active_tab
+                    if (
+                        current is None
+                        or current.tab_id != tab_id
+                        or current.location.uri != target_uri
+                        or current.search_query != query
+                    ):
+                        return
+                    if done:
+                        self._active_search_token = None
+                    # Merge current-folder matches with recursive subfolder matches cleanly.
+                    by_uri: dict[str, FileItem] = {
+                        item.uri: item for item in current.visible_items()
+                    }
+                    for item in matches:
+                        by_uri[item.uri] = item
+                    current.set_search_results(list(by_uri.values()), in_progress=not done)
+                    self._notify()
+
+                self._active_search_token = search_fn(
+                    target_uri,
+                    cleaned,
+                    show_hidden=self.model.show_hidden,
+                    on_batch=_on_batch,
+                )
         self._notify()
 
     def clear_search(self) -> None:
+        self.cancel_pending_search()
         self.set_search_query("")
 
     def reopen_closed_tab(self) -> bool:
@@ -93,15 +153,28 @@ class FilesNavigationControllerMixin:
                 pass
             self._active_cancellable = None
 
-    def refresh_active_tab(self) -> None:
+    def refresh_active_tab(
+        self,
+        *,
+        select_uris: Sequence[str] | None = None,
+        inline_rename_uri: str | None = None,
+    ) -> None:
         """Populate the active tab's items (async via GIO when configured) or Home snapshot."""
         self.cancel_pending_load()
+        self.cancel_pending_search()
         self._load_seq += 1
         seq = self._load_seq
 
         tab = self.model.active_tab
         if tab is None:
             return
+        if select_uris is not None:
+            uris = tuple(u for u in select_uris if u)
+            tab.pending_select_uris = uris
+            if uris:
+                tab.pending_focus_uri = uris[0]
+        if inline_rename_uri is not None:
+            tab.pending_inline_rename_uri = inline_rename_uri
         if tab.location.uri == HOME_URI:
             self.home_snapshot = self.home_provider.load_snapshot()
             tab.items = []
@@ -216,6 +289,7 @@ class FilesNavigationControllerMixin:
         should_close = self.model.close_tab(tab_id)
         if should_close:
             self.cancel_pending_load()
+            self.cancel_pending_search()
         else:
             self.refresh_active_tab()
         return should_close

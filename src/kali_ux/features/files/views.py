@@ -94,6 +94,10 @@ class FilesWindowShell(
         self._rubber_band_current: tuple[float, float] | None = None
         self._list_rubber_start: tuple[float, float] | None = None
         self._list_rubber_current: tuple[float, float] | None = None
+        self._list_rubber_base: set[object] = set()
+        self._icons_rubber_base: set[object] = set()
+        self._rubber_scroll_timer_id: int | None = None
+        self._rubber_scroll_mode: str | None = None
         self._selection_anchor_index: int | None = None
         self._pending_single_select: tuple[object, bool] | None = None
         self._context_popover = None
@@ -324,32 +328,8 @@ class FilesWindowShell(
         sort_btn.set_popover(self._build_sort_popover(sort_btn))
         action_bar.pack_end(sort_btn, False, False, 0)
 
-        # Modern Transfer Card (percentage, bytes, speed, ETA, rounded progress bar, Cancel)
-        self._progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self._progress_box.get_style_context().add_class("files-transfer-card")
-        prog_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        prog_top.pack_start(
-            Gtk.Image.new_from_icon_name("document-send-symbolic", Gtk.IconSize.MENU),
-            False,
-            False,
-            0,
-        )
-        self._progress_label = Gtk.Label(xalign=0.0)
-        self._progress_stats_label = Gtk.Label(xalign=1.0)
-        self._progress_stats_label.get_style_context().add_class("kali-ux-muted")
-        cancel_op_btn = Gtk.Button(label="Cancel")
-        cancel_op_btn.set_relief(Gtk.ReliefStyle.NONE)
-        cancel_op_btn.get_style_context().add_class("files-cmd-btn")
-        cancel_op_btn.connect("clicked", lambda *_: self.controller.cancel_active_operation())
-        prog_top.pack_start(self._progress_label, True, True, 0)
-        prog_top.pack_end(cancel_op_btn, False, False, 0)
-        prog_top.pack_end(self._progress_stats_label, False, False, 6)
-
-        self._progress_bar = Gtk.ProgressBar()
-        self._progress_bar.get_style_context().add_class("files-transfer-bar")
-        self._progress_bar.set_valign(Gtk.Align.CENTER)
-        self._progress_box.pack_start(prog_top, False, False, 0)
-        self._progress_box.pack_start(self._progress_bar, False, False, 0)
+        # Modern Transfer Queue container (one card per active job with individual Cancel)
+        self._progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         root.pack_start(self._progress_box, False, False, 0)
 
         # 3. Body: Sidebar + Resizable Content / Details Pane
@@ -736,7 +716,9 @@ class FilesWindowShell(
 
     def _on_window_destroy(self, *_args) -> None:
         self.controller.cancel_pending_load()
+        self.controller.cancel_pending_search()
         self.controller.cancel_active_operation()
+        self._stop_rubber_autoscroll()
         self._stop_directory_monitor()
         if self._notice_timer_id is not None:
             try:

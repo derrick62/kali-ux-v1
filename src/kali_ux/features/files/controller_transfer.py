@@ -1,4 +1,4 @@
-"""Clipboard, paste, drag-and-drop transfers, and undo stack mixin for FilesShellController."""
+"""Clipboard, paste, drag-and-drop transfers, and undo/redo stack mixin for FilesShellController."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from kali_ux.features.files.operations import (
 
 
 class FilesTransferControllerMixin:
-    """Handles copy/cut/paste, drag-and-drop transfers, and reversible undo history."""
+    """Handles copy/cut/paste, drag-and-drop transfers, and reversible undo/redo history."""
 
     def _effective_clipboard(self) -> FileClipboard:
         """Return clipboard populated from desktop bridge (if available) or window-local clipboard."""
@@ -66,7 +66,10 @@ class FilesTransferControllerMixin:
         """Synchronous paste helper (used in headless tests; GTK UI uses paste_async)."""
         tab = self.model.active_tab
         effective = self._effective_clipboard()
-        if tab is None or not compute_action_availability(tab, effective, busy=(self.active_progress is not None)).can_paste:
+        active_ops = [p.operation for p in self.active_operation_list()]
+        if tab is None or not compute_action_availability(
+            tab, effective, active_operations=active_ops
+        ).can_paste:
             return OperationResult(
                 status=OperationStatus.FAILED,
                 error_message="Nothing to paste into this location.",
@@ -92,6 +95,7 @@ class FilesTransferControllerMixin:
                     self.undo_stack.append(
                         UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
                     )
+                    self.redo_stack.clear()
         else:
             result = self.ops_backend.copy(uris, tab.location.uri, conflict=effective_conflict)
         self._handle_operation_result(result)
@@ -105,7 +109,10 @@ class FilesTransferControllerMixin:
     ) -> None:
         tab = self.model.active_tab
         effective = self._effective_clipboard()
-        if tab is None or not compute_action_availability(tab, effective, busy=(self.active_progress is not None)).can_paste:
+        active_ops = [p.operation for p in self.active_operation_list()]
+        if tab is None or not compute_action_availability(
+            tab, effective, active_operations=active_ops
+        ).can_paste:
             res = OperationResult(
                 status=OperationStatus.FAILED,
                 error_message="Nothing to paste into this location.",
@@ -153,6 +160,7 @@ class FilesTransferControllerMixin:
                     self.undo_stack.append(
                         UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
                     )
+                    self.redo_stack.clear()
         else:
             result = self.ops_backend.copy(list(uris), dest_dir_uri, conflict=conflict)
         self._handle_operation_result(result)
@@ -195,11 +203,13 @@ class FilesTransferControllerMixin:
     ) -> None:
         op_name = "move" if is_move else "copy"
         orig_parents = [Location.from_uri(u).parent() for u in uris] if is_move else []
-        self.active_progress = OperationProgress(
-            operation=op_name,
-            current_index=0,
-            total_items=len(uris),
-            current_name="",
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation=op_name,
+                current_index=0,
+                total_items=len(uris),
+                current_name="",
+            )
         )
         self.transient_error = None
         self._notify()
@@ -229,12 +239,11 @@ class FilesTransferControllerMixin:
             )
 
         def _on_progress(prog: OperationProgress) -> None:
-            self.active_progress = prog
+            self._update_operation_job(job_id, prog)
             self._notify()
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
             if is_move and result.status == OperationStatus.COMPLETED:
                 if clear_clipboard_on_move:
                     self.clipboard.clear()
@@ -247,68 +256,164 @@ class FilesTransferControllerMixin:
                     self.undo_stack.append(
                         UndoRecord(kind="move", description="Move items", moved_pairs=pairs)
                     )
+                    self.redo_stack.clear()
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(
+        cancel = run_operation_async(
             _worker,
             on_progress=_on_progress,
             on_complete=_on_complete,
         )
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
+
+    def _is_undo_or_redo_running(self) -> bool:
+        return any(
+            p.operation.lower() in ("undo", "redo") for p in self.active_operation_list()
+        )
 
     @property
     def can_undo(self) -> bool:
-        return bool(self.undo_stack) and self.active_progress is None
+        return bool(self.undo_stack) and not self._is_undo_or_redo_running()
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self.redo_stack) and not self._is_undo_or_redo_running()
 
     def undo_last(self) -> OperationResult:
         """Synchronous undo helper for the most recent reversible rename/move."""
         if not self.undo_stack:
             return OperationResult(status=OperationStatus.FAILED, error_message="Nothing to undo.")
         record = self.undo_stack.pop()
-        result = self._execute_undo_record(record)
+        result, inverse = self._execute_undo_record_with_inverse(record)
+        if result.status == OperationStatus.COMPLETED and inverse is not None:
+            self.redo_stack.append(inverse)
         self._handle_operation_result(result)
         return result
 
     def undo_last_async(self, *, on_done: Callable[[OperationResult], None] | None = None) -> None:
         """Undo the most recent rename or move asynchronously."""
-        if not self.undo_stack or self.active_progress is not None:
+        if not self.can_undo:
             res = OperationResult(status=OperationStatus.FAILED, error_message="Nothing to undo.")
             if on_done is not None:
                 on_done(res)
             return
         record = self.undo_stack.pop()
-        self.active_progress = OperationProgress(
-            operation="undo",
-            current_index=1,
-            total_items=1,
-            current_name=record.description,
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="undo",
+                current_index=1,
+                total_items=1,
+                current_name=record.description,
+            )
         )
         self.transient_error = None
         self._notify()
+        inverse_holder: list[UndoRecord | None] = [None]
 
         def _worker(cancellable, _progress_cb):
-            return self._execute_undo_record(record, cancellable=cancellable)
+            res, inv = self._execute_undo_record_with_inverse(record, cancellable=cancellable)
+            inverse_holder[0] = inv
+            return res
 
         def _on_complete(result: OperationResult) -> None:
-            self.active_progress = None
-            self._active_op_cancellable = None
+            self._finish_operation_job(job_id)
+            if result.status == OperationStatus.COMPLETED and inverse_holder[0] is not None:
+                self.redo_stack.append(inverse_holder[0])
+                self.status_notice = f"Undid {record.description}"
             self._handle_operation_result(result)
             if on_done is not None:
                 on_done(result)
 
-        self._active_op_cancellable = run_operation_async(_worker, on_complete=_on_complete)
+        cancel = run_operation_async(_worker, on_complete=_on_complete)
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
+
+    def redo_last(self) -> OperationResult:
+        """Synchronous redo helper for the most recently undone rename/move."""
+        if not self.redo_stack:
+            return OperationResult(status=OperationStatus.FAILED, error_message="Nothing to redo.")
+        record = self.redo_stack.pop()
+        result, inverse = self._execute_undo_record_with_inverse(record)
+        if result.status == OperationStatus.COMPLETED and inverse is not None:
+            self.undo_stack.append(inverse)
+        self._handle_operation_result(result)
+        return result
+
+    def redo_last_async(self, *, on_done: Callable[[OperationResult], None] | None = None) -> None:
+        """Redo the most recently undone rename or move asynchronously."""
+        if not self.can_redo:
+            res = OperationResult(status=OperationStatus.FAILED, error_message="Nothing to redo.")
+            if on_done is not None:
+                on_done(res)
+            return
+        record = self.redo_stack.pop()
+        job_id = self._start_operation_job(
+            OperationProgress(
+                operation="redo",
+                current_index=1,
+                total_items=1,
+                current_name=record.description,
+            )
+        )
+        self.transient_error = None
+        self._notify()
+        inverse_holder: list[UndoRecord | None] = [None]
+
+        def _worker(cancellable, _progress_cb):
+            res, inv = self._execute_undo_record_with_inverse(record, cancellable=cancellable)
+            inverse_holder[0] = inv
+            return res
+
+        def _on_complete(result: OperationResult) -> None:
+            self._finish_operation_job(job_id)
+            if result.status == OperationStatus.COMPLETED and inverse_holder[0] is not None:
+                self.undo_stack.append(inverse_holder[0])
+                self.status_notice = f"Redid {record.description}"
+            self._handle_operation_result(result)
+            if on_done is not None:
+                on_done(result)
+
+        cancel = run_operation_async(_worker, on_complete=_on_complete)
+        self._operation_cancellables[job_id] = cancel
+        self._active_op_cancellable = cancel
 
     def _execute_undo_record(self, record: UndoRecord, *, cancellable=None) -> OperationResult:
+        result, _inverse = self._execute_undo_record_with_inverse(record, cancellable=cancellable)
+        return result
+
+    def _execute_undo_record_with_inverse(
+        self,
+        record: UndoRecord,
+        *,
+        cancellable=None,
+    ) -> tuple[OperationResult, UndoRecord | None]:
         backend = self.ops_backend
         if record.kind == "rename" and record.source_uri and record.target_value:
+            prev_name = Location.from_uri(record.source_uri).label
             if isinstance(backend, GioFileOperationsBackend):
-                return backend.rename(record.source_uri, record.target_value, cancellable=cancellable)
-            return backend.rename(record.source_uri, record.target_value)
+                res = backend.rename(record.source_uri, record.target_value, cancellable=cancellable)
+            else:
+                res = backend.rename(record.source_uri, record.target_value)
+            inverse = (
+                UndoRecord(
+                    kind="rename",
+                    description=record.description,
+                    source_uri=res.affected_uris[0],
+                    target_value=prev_name,
+                )
+                if res.status == OperationStatus.COMPLETED and res.affected_uris
+                else None
+            )
+            return res, inverse
         if record.kind == "move" and record.moved_pairs:
             affected: list[str] = []
+            inverse_pairs: list[tuple[str, str]] = []
             errors: list[str] = []
             for current_uri, orig_parent_uri in record.moved_pairs:
+                cur_parent = Location.from_uri(current_uri).parent()
                 res = (
                     backend.move(
                         [current_uri],
@@ -320,15 +425,38 @@ class FilesTransferControllerMixin:
                     else backend.move([current_uri], orig_parent_uri, conflict=ConflictPolicy.KEEP_BOTH)
                 )
                 affected.extend(res.affected_uris)
+                if res.status == OperationStatus.COMPLETED and res.affected_uris and cur_parent is not None:
+                    inverse_pairs.append((res.affected_uris[0], cur_parent.uri))
                 if res.status != OperationStatus.COMPLETED and res.error_message:
                     errors.append(res.error_message)
             if errors and affected:
-                return OperationResult(
-                    status=OperationStatus.PARTIAL,
-                    affected_uris=tuple(affected),
-                    error_message="; ".join(errors),
+                return (
+                    OperationResult(
+                        status=OperationStatus.PARTIAL,
+                        affected_uris=tuple(affected),
+                        error_message="; ".join(errors),
+                    ),
+                    None,
                 )
             if errors:
-                return OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors))
-            return OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected))
-        return OperationResult(status=OperationStatus.FAILED, error_message="Unsupported undo record.")
+                return (
+                    OperationResult(status=OperationStatus.FAILED, error_message="; ".join(errors)),
+                    None,
+                )
+            inverse = (
+                UndoRecord(
+                    kind="move",
+                    description=record.description,
+                    moved_pairs=tuple(inverse_pairs),
+                )
+                if inverse_pairs
+                else None
+            )
+            return (
+                OperationResult(status=OperationStatus.COMPLETED, affected_uris=tuple(affected)),
+                inverse,
+            )
+        return (
+            OperationResult(status=OperationStatus.FAILED, error_message="Unsupported undo record."),
+            None,
+        )

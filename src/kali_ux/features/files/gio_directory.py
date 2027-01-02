@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import mimetypes
+import os
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
-from kali_ux.features.files.model import FileItem, TabLoadState
+from kali_ux.features.files.model import FileItem, Location, TabLoadState
 
 ENUMERATE_ATTRIBUTES = ",".join(
     (
@@ -285,3 +289,175 @@ def watch_directory(
 
     monitor.connect("changed", _handle)
     return monitor
+
+
+class SearchCancelToken:
+    """Lightweight thread-safe cancellation handle for background recursive search."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+
+def search_directory_recursive(
+    root_uri: str,
+    query: str,
+    *,
+    show_hidden: bool = False,
+    cancel_token: SearchCancelToken | None = None,
+    max_results: int = 500,
+) -> list[FileItem]:
+    """Synchronously walk a local directory tree returning items matching query."""
+    needle = query.strip().lower()
+    if not needle:
+        return []
+    root_path = Location.from_uri(root_uri).posix_path
+    if not root_path or not os.path.isdir(root_path):
+        return []
+
+    matches: list[FileItem] = []
+    for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
+        if cancel_token is not None and cancel_token.is_cancelled():
+            break
+        if not show_hidden:
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            filenames = [f for f in filenames if not f.startswith(".")]
+        dirnames.sort(key=str.lower)
+        filenames.sort(key=str.lower)
+
+        for entry_name, is_dir in (
+            [(d, True) for d in dirnames] + [(f, False) for f in filenames]
+        ):
+            if cancel_token is not None and cancel_token.is_cancelled():
+                return matches
+            if needle not in entry_name.lower():
+                continue
+            full_path = os.path.join(dirpath, entry_name)
+            try:
+                is_symlink = os.path.islink(full_path)
+                st = os.stat(full_path)
+                size = 0 if is_dir else st.st_size
+                mtime: float | None = st.st_mtime
+                is_broken = False
+            except OSError:
+                is_symlink = os.path.islink(full_path)
+                size = 0
+                mtime = None
+                is_broken = is_symlink
+            mime = (
+                "inode/directory"
+                if is_dir
+                else (mimetypes.guess_type(entry_name)[0] or "application/octet-stream")
+            )
+            matches.append(
+                FileItem(
+                    uri=Location.from_path(Path(full_path)).uri,
+                    name=entry_name,
+                    is_dir=is_dir,
+                    size=size,
+                    modified_ts=mtime,
+                    mime_type=mime,
+                    is_hidden=entry_name.startswith("."),
+                    is_symlink=is_symlink,
+                    is_broken_symlink=is_broken,
+                )
+            )
+            if len(matches) >= max_results:
+                return matches
+    return matches
+
+
+def search_directory_recursive_async(
+    root_uri: str,
+    query: str,
+    *,
+    show_hidden: bool = False,
+    on_batch: Callable[[list[FileItem], bool], None],
+    max_results: int = 500,
+    batch_size: int = 40,
+) -> SearchCancelToken:
+    """Search root_uri and all subfolders on a background thread, marshaling batches via GLib."""
+    token = SearchCancelToken()
+    needle = query.strip().lower()
+    root_path = Location.from_uri(root_uri).posix_path
+
+    def _emit(items: list[FileItem], done: bool) -> None:
+        try:
+            _Gio, GLib = _load_gio()
+            GLib.idle_add(lambda it=items, d=done: (on_batch(it, d), False)[1])
+        except Exception:
+            on_batch(items, done)
+
+    if not needle or not root_path or not os.path.isdir(root_path):
+        _emit([], True)
+        return token
+
+    def _worker() -> None:
+        collected: list[FileItem] = []
+        since_emit = 0
+        try:
+            for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
+                if token.is_cancelled():
+                    return
+                if not show_hidden:
+                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                    filenames = [f for f in filenames if not f.startswith(".")]
+                dirnames.sort(key=str.lower)
+                filenames.sort(key=str.lower)
+
+                for entry_name, is_dir in (
+                    [(d, True) for d in dirnames] + [(f, False) for f in filenames]
+                ):
+                    if token.is_cancelled():
+                        return
+                    if needle not in entry_name.lower():
+                        continue
+                    full_path = os.path.join(dirpath, entry_name)
+                    try:
+                        is_symlink = os.path.islink(full_path)
+                        st = os.stat(full_path)
+                        size = 0 if is_dir else st.st_size
+                        mtime: float | None = st.st_mtime
+                        is_broken = False
+                    except OSError:
+                        is_symlink = os.path.islink(full_path)
+                        size = 0
+                        mtime = None
+                        is_broken = is_symlink
+                    mime = (
+                        "inode/directory"
+                        if is_dir
+                        else (mimetypes.guess_type(entry_name)[0] or "application/octet-stream")
+                    )
+                    collected.append(
+                        FileItem(
+                            uri=Location.from_path(Path(full_path)).uri,
+                            name=entry_name,
+                            is_dir=is_dir,
+                            size=size,
+                            modified_ts=mtime,
+                            mime_type=mime,
+                            is_hidden=entry_name.startswith("."),
+                            is_symlink=is_symlink,
+                            is_broken_symlink=is_broken,
+                        )
+                    )
+                    since_emit += 1
+                    if len(collected) >= max_results:
+                        _emit(list(collected), True)
+                        return
+                    if since_emit >= batch_size:
+                        since_emit = 0
+                        _emit(list(collected), False)
+        except OSError:
+            pass
+        if not token.is_cancelled():
+            _emit(list(collected), True)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return token
