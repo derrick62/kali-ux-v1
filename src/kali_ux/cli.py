@@ -55,6 +55,18 @@ def build_parser():
         default=[],
         help="Optional starting paths or URIs (opens each in a tab; defaults to Home)",
     )
+    writer = sub.add_parser("writer", help="Open the Kali UX Writer document editor")
+    writer.add_argument(
+        "documents",
+        nargs="*",
+        default=[],
+        help="Optional document paths to open",
+    )
+    writer.add_argument(
+        "--check",
+        action="store_true",
+        help="Check GTK3 and format-adapter readiness without opening a window",
+    )
     return p
 
 
@@ -121,6 +133,14 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             return run_files_window(a.locations)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(exc)
+            return 1
+    if a.command == "writer":
+        from kali_ux.features.writer.app import run_writer_window
+
+        try:
+            return run_writer_window(a.documents, check_only=a.check)
         except (RuntimeError, ValueError, OSError) as exc:
             print(exc)
             return 1

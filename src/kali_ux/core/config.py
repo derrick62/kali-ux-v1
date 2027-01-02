@@ -20,6 +20,7 @@ DEFAULTS: dict[str, Any] = {
             "snap_assist",
             "window_peek",
             "files",
+            "writer",
         )
     },
 }

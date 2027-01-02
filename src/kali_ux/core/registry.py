@@ -53,6 +53,14 @@ FEATURES = (
         ("GTK3", "GIO"),
         lifecycle_mode="on_demand",
     ),
+    Feature(
+        "writer",
+        "Kali UX Writer",
+        "Focused native GTK3 document editor with isolated format adapters and optional LibreOffice handoff",
+        "prototype",
+        ("GTK3", "GIO"),
+        lifecycle_mode="on_demand",
+    ),
 )
 
 
