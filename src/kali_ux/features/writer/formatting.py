@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from kali_ux.features.writer.model import (
@@ -19,6 +20,90 @@ FONT_SIZES_PT = (10, 11, 12, 14, 16, 18, 24, 32)
 MAX_INDENT_LEVEL = 4
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _NUMBERED_PREFIX_RE = re.compile(r"^(\d+)\.\s+")
+
+
+@dataclass(frozen=True)
+class ActiveFormatState:
+    """Snapshot of active formatting at the current cursor or selection start."""
+
+    block_type: BlockType = BlockType.PARAGRAPH
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    font_size: int = 12
+    alignment: TextAlignment = TextAlignment.LEFT
+    indent_level: int = 0
+    color: str | None = None
+
+
+def inspect_active_formatting(text_buffer) -> ActiveFormatState:
+    """Inspect active inline and block formatting at the cursor or selection start."""
+    bounds = text_buffer.get_selection_bounds()
+    if bounds:
+        probe = bounds[0].copy()
+    else:
+        probe = text_buffer.get_iter_at_mark(text_buffer.get_insert())
+        # When cursor is right after styled text (not at line start), probe previous char
+        if not probe.starts_line():
+            prev = probe.copy()
+            prev.backward_char()
+            if prev.get_tags():
+                probe = prev
+
+    line_start = probe.copy()
+    line_start.set_line_offset(0)
+    line_end = line_start.copy()
+    if not line_end.ends_line():
+        line_end.forward_to_line_end()
+    line_text = text_buffer.get_text(line_start, line_end, False)
+
+    inline_tags = {
+        t.get_property("name") for t in probe.get_tags() if t.get_property("name")
+    }
+    line_tags = {
+        t.get_property("name") for t in line_start.get_tags() if t.get_property("name")
+    }
+    combined = inline_tags | line_tags
+
+    block_type = BlockType.PARAGRAPH
+    if "heading_1" in combined:
+        block_type = BlockType.HEADING_1
+    elif "heading_2" in combined:
+        block_type = BlockType.HEADING_2
+    elif "heading_3" in combined:
+        block_type = BlockType.HEADING_3
+    elif line_text.startswith("• "):
+        block_type = BlockType.BULLET_LIST
+    elif _NUMBERED_PREFIX_RE.match(line_text) and "list_item" in combined:
+        block_type = BlockType.NUMBERED_LIST
+
+    alignment = TextAlignment.LEFT
+    for candidate in (TextAlignment.CENTER, TextAlignment.RIGHT, TextAlignment.JUSTIFY):
+        if f"align_{candidate.value}" in combined:
+            alignment = candidate
+            break
+
+    indent_level = 0
+    font_size = 12
+    color: str | None = None
+    for name in combined:
+        if name.startswith("indent_") and name[7:].isdigit():
+            indent_level = max(indent_level, int(name[7:]))
+        elif name.startswith("size_") and name[5:].isdigit():
+            font_size = int(name[5:])
+        elif name.startswith("color_"):
+            color = name[6:]
+
+    return ActiveFormatState(
+        block_type=block_type,
+        bold="bold" in inline_tags,
+        italic="italic" in inline_tags,
+        underline="underline" in inline_tags,
+        font_size=font_size,
+        alignment=alignment,
+        indent_level=indent_level,
+        color=color,
+    )
 
 
 def _sanitize_link(url: str) -> str | None:

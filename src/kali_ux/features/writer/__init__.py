@@ -30,6 +30,7 @@ from kali_ux.features.writer.export_print import (
 from kali_ux.features.writer.formatting import (
     FONT_SIZES_PT,
     PAGE_BREAK_MARKER,
+    ActiveFormatState,
     adjust_indent,
     apply_alignment,
     apply_block_style,
@@ -41,8 +42,10 @@ from kali_ux.features.writer.formatting import (
     insert_hyperlink,
     insert_page_break,
     insert_table,
+    inspect_active_formatting,
     load_rich_document_into_buffer,
 )
+from kali_ux.features.writer.inspector import WriterInspectorPanel
 from kali_ux.features.writer.integration import (
     WRITER_DESKTOP_ID,
     WRITER_DOCUMENT_MIMES,
@@ -97,22 +100,36 @@ from kali_ux.features.writer.state import (
     DocumentStateMachine,
     InvalidStateTransitionError,
 )
+from kali_ux.features.writer.styles import (
+    DEFAULT_ZOOM,
+    ZOOM_MAX,
+    ZOOM_MIN,
+    ZOOM_STEP,
+    build_writer_css,
+    clamp_zoom,
+)
 from kali_ux.features.writer.templates import (
     BUILT_IN_TEMPLATES,
     DocumentTemplate,
     create_from_template,
 )
+from kali_ux.features.writer.toolbar import WriterToolbar
 
 __all__ = [
     "ALLOWED_TRANSITIONS",
     "BUILT_IN_TEMPLATES",
+    "DEFAULT_ZOOM",
     "FONT_SIZES_PT",
     "PAGE_BREAK_MARKER",
     "PAPER_SIZES_PT",
     "WRITER_DESKTOP_ID",
     "WRITER_DOCUMENT_MIMES",
     "WRITER_SUPPORTED_EXTENSIONS",
+    "ZOOM_MAX",
+    "ZOOM_MIN",
+    "ZOOM_STEP",
     "ActionableError",
+    "ActiveFormatState",
     "AdapterError",
     "AdapterWarning",
     "AdvancedEditorTarget",
@@ -148,7 +165,9 @@ __all__ = [
     "TextStyle",
     "UndoRedoStack",
     "WriterDocument",
+    "WriterInspectorPanel",
     "WriterSessionController",
+    "WriterToolbar",
     "WriterWindow",
     "adjust_indent",
     "apply_alignment",
@@ -156,7 +175,9 @@ __all__ = [
     "apply_font_size",
     "apply_text_color",
     "atomic_write_bytes",
+    "build_writer_css",
     "check_writer_environment",
+    "clamp_zoom",
     "configure_writer_tags",
     "create_backup_copy",
     "create_from_template",
@@ -171,6 +192,7 @@ __all__ = [
     "insert_hyperlink",
     "insert_page_break",
     "insert_table",
+    "inspect_active_formatting",
     "is_kali_ux_writer_default",
     "launch_writer_detached",
     "load_rich_document_into_buffer",
