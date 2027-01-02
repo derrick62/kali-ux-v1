@@ -19,6 +19,16 @@
 
 ## Current & upcoming priorities
 
+### Planned product direction — Kali UX Writer
+
+Kali UX Writer is a planned polished document-writing experience for Windows users moving to Kali. The objective is not merely to launch LibreOffice: Kali UX should own a focused, familiar writing workflow while using isolated compatibility adapters and retaining LibreOffice as an optional advanced path. The staged plan, first milestone, architecture boundary, and definition of done are documented in [WRITER_EXPERIENCE.md](WRITER_EXPERIENCE.md).
+
+- **Phase 0:** interaction design, document model, persistence format, and compatibility boundaries.
+- **Phase 1:** focused GTK3 writing MVP with basic rich text, local files, recent documents, and Kali UX Files integration.
+- **Phase 2:** practical documents, DOCX adapter, spell checking, templates, recovery, and page layout.
+- **Phase 3:** desktop integration and advanced-editor handoff.
+- **Phase 4:** user validation, performance, accessibility, and selective expansion.
+
 ### Target-desktop stabilization & acceptance
 
 - Continue live Kali XFCE/X11 validation across multi-monitor and HiDPI (125% / 150%) setups.

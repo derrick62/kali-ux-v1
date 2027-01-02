@@ -125,6 +125,8 @@ sudo apt remove kali-ux
 - [Installation & Uninstall Guide](docs/INSTALL.md)
 - [Feature Inventory](docs/FEATURES.md)
 - [Kali UX Files Specification](docs/FILES_EXPERIENCE.md)
+- [Kali UX Writer Product and Delivery Plan](docs/WRITER_EXPERIENCE.md)
+- [Kali UX Writer Complete Implementation Plan](docs/WRITER_IMPLEMENTATION_PLAN.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Development & Testing](docs/DEVELOPMENT.md)
 - [Changelog](CHANGELOG.md)
