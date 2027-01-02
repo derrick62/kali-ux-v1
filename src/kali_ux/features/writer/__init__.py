@@ -21,6 +21,12 @@ from kali_ux.features.writer.app import (
     extract_document_from_buffer_fast,
     run_writer_window,
 )
+from kali_ux.features.writer.canvas_webkit import (
+    WebKitDocumentCanvas,
+    document_to_editor_html,
+    editor_html_to_document,
+    is_webkit2_available,
+)
 from kali_ux.features.writer.docx_adapter import DocxAdapter
 from kali_ux.features.writer.export_print import (
     export_document_to_pdf,
@@ -164,6 +170,7 @@ __all__ = [
     "TextRun",
     "TextStyle",
     "UndoRedoStack",
+    "WebKitDocumentCanvas",
     "WriterDocument",
     "WriterInspectorPanel",
     "WriterSessionController",
@@ -183,6 +190,8 @@ __all__ = [
     "create_from_template",
     "create_new_writer_document_in_dir",
     "discover_advanced_editor",
+    "document_to_editor_html",
+    "editor_html_to_document",
     "export_document_to_pdf",
     "extract_document_from_buffer_fast",
     "extract_rich_document_from_buffer",
@@ -194,6 +203,7 @@ __all__ = [
     "insert_table",
     "inspect_active_formatting",
     "is_kali_ux_writer_default",
+    "is_webkit2_available",
     "launch_writer_detached",
     "load_rich_document_into_buffer",
     "open_in_advanced_editor",

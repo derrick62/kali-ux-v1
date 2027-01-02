@@ -37,3 +37,9 @@ Costs and constraints:
 
 - `Gtk.TextView` does not provide built-in multi-column or floating-frame page layout; complex office layouts remain explicitly out of scope and are served via the optional LibreOffice handoff.
 - Buffer-to-model synchronization must use tag-toggle iteration rather than per-character scans to stay fast on multi-thousand-word documents.
+
+## Addendum (2027-01-02) — Upgrade primary canvas to WebKit2GTK (`gir1.2-webkit2-4.1`)
+
+Live usability review showed that raw `Gtk.TextView` is fundamentally too constrained for a Word-like writing experience (no native interactive tables, awkward typing-state toggles, manual list prefixes, and no visual page flow).
+
+Writer now uses **WebKit2GTK (`gir1.2-webkit2-4.1`)** as its primary, 100% local document canvas (`canvas_webkit.py`), with strict navigation lockdown (no external web browsing) and a clean HTML bridge into the existing `WriterDocument` model and adapters. `gir1.2-webkit2-4.1` is a standard Debian/Kali system library (satisfying [ADR 0014](0014-native-independence-and-writer-boundary.md) with zero dependency on LibreOffice), and the GTK3 `TextView` remains as a non-crashing fallback if WebKit2GTK is not yet installed.

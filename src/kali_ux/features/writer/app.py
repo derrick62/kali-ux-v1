@@ -16,6 +16,10 @@ from pathlib import Path
 from kali_ux.core.paths import CONFIG_HOME
 from kali_ux.design.tokens import DesignTokens
 from kali_ux.features.writer.adapters import AdapterError, AdapterWarning, FormatRegistry
+from kali_ux.features.writer.canvas_webkit import (
+    WebKitDocumentCanvas,
+    is_webkit2_available,
+)
 from kali_ux.features.writer.export_print import (
     export_document_to_pdf,
     run_print_dialog,
@@ -123,6 +127,13 @@ class WriterWindow:
         self.spellcheck = SpellCheckService(self.controller.document.metadata.language)
         self.tokens = self._detect_tokens()
         self.zoom_percent: int = DEFAULT_ZOOM
+        self._use_webkit = is_webkit2_available()
+        self.webkit_canvas: WebKitDocumentCanvas | None = None
+        self.text_view = None
+        self.text_buffer = None
+        self._page_box = None
+        self._page_header_label = None
+        self._page_footer_label = None
 
         self._css_provider = Gtk.CssProvider()
         self._suppress_change = False
@@ -138,6 +149,13 @@ class WriterWindow:
         self._restore_geometry()
         self._render_active_document()
         self._start_autosave_timer()
+
+        if not self._use_webkit:
+            self._show_banner(
+                "Enhanced rich-document canvas (gir1.2-webkit2-4.1) is not installed; "
+                "using basic fallback editor. Install with: sudo apt install gir1.2-webkit2-4.1",
+                self.Gtk.MessageType.WARNING,
+            )
 
         if initial_path is not None:
             if initial_path.exists():
@@ -311,54 +329,61 @@ class WriterWindow:
         box.pack_start(self.toolbar.format_bar, False, False, 0)
         box.pack_start(self._build_find_bar(), False, False, 0)
 
-        # Workspace body: centered scrollable page canvas + collapsible right-side Inspector
+        # Workspace body: WebKit2GTK rich canvas (primary) or GTK3 TextView fallback + Inspector
         body_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         box.pack_start(body_row, True, True, 0)
 
-        self.text_view = Gtk.TextView()
-        self.text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.text_view.set_pixels_above_lines(2)
-        self.text_view.set_pixels_below_lines(5)
-        self.text_view.get_style_context().add_class("kali-writer-textview")
-        self._set_accessible(
-            self.text_view,
-            "Document editor",
-            "Main rich-text document canvas",
-        )
-        self.text_buffer = self.text_view.get_buffer()
-        configure_writer_tags(self.text_buffer, Gtk, self.Pango)
-        self.text_buffer.connect("changed", self._on_buffer_changed)
-        self.text_buffer.connect("mark-set", self._on_cursor_moved)
+        if self._use_webkit:
+            self.webkit_canvas = WebKitDocumentCanvas(
+                on_changed=self._on_webkit_changed,
+                on_state_changed=self._on_webkit_state_changed,
+            )
+            body_row.pack_start(self.webkit_canvas.widget, True, True, 0)
+        else:
+            self.text_view = Gtk.TextView()
+            self.text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            self.text_view.set_pixels_above_lines(2)
+            self.text_view.set_pixels_below_lines(5)
+            self.text_view.get_style_context().add_class("kali-writer-textview")
+            self._set_accessible(
+                self.text_view,
+                "Document editor",
+                "Main rich-text document canvas",
+            )
+            self.text_buffer = self.text_view.get_buffer()
+            configure_writer_tags(self.text_buffer, Gtk, self.Pango)
+            self.text_buffer.connect("changed", self._on_buffer_changed)
+            self.text_buffer.connect("mark-set", self._on_cursor_moved)
 
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.get_style_context().add_class("kali-writer-viewport")
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+            scroller.get_style_context().add_class("kali-writer-viewport")
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        outer.set_margin_top(28)
-        outer.set_margin_bottom(36)
-        outer.set_margin_start(28)
-        outer.set_margin_end(28)
-        outer.set_halign(Gtk.Align.CENTER)
+            outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            outer.set_margin_top(28)
+            outer.set_margin_bottom(36)
+            outer.set_margin_start(28)
+            outer.set_margin_end(28)
+            outer.set_halign(Gtk.Align.CENTER)
 
-        self._page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self._page_box.get_style_context().add_class("kali-writer-page")
+            self._page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self._page_box.get_style_context().add_class("kali-writer-page")
 
-        self._page_header_label = Gtk.Label(xalign=1.0)
-        self._page_header_label.get_style_context().add_class("kali-writer-page-header")
-        self._page_header_label.set_no_show_all(True)
+            self._page_header_label = Gtk.Label(xalign=1.0)
+            self._page_header_label.get_style_context().add_class("kali-writer-page-header")
+            self._page_header_label.set_no_show_all(True)
 
-        self._page_footer_label = Gtk.Label(xalign=0.5)
-        self._page_footer_label.get_style_context().add_class("kali-writer-page-footer")
-        self._page_footer_label.set_no_show_all(True)
+            self._page_footer_label = Gtk.Label(xalign=0.5)
+            self._page_footer_label.get_style_context().add_class("kali-writer-page-footer")
+            self._page_footer_label.set_no_show_all(True)
 
-        self._page_box.pack_start(self._page_header_label, False, False, 0)
-        self._page_box.pack_start(self.text_view, True, True, 0)
-        self._page_box.pack_end(self._page_footer_label, False, False, 0)
+            self._page_box.pack_start(self._page_header_label, False, False, 0)
+            self._page_box.pack_start(self.text_view, True, True, 0)
+            self._page_box.pack_end(self._page_footer_label, False, False, 0)
 
-        outer.pack_start(self._page_box, False, False, 0)
-        scroller.add(outer)
-        body_row.pack_start(scroller, True, True, 0)
+            outer.pack_start(self._page_box, False, False, 0)
+            scroller.add(outer)
+            body_row.pack_start(scroller, True, True, 0)
 
         self.inspector = WriterInspectorPanel(self)
         body_row.pack_end(self.inspector.revealer, False, False, 0)
@@ -470,7 +495,10 @@ class WriterWindow:
 
     def _show_editor_view(self) -> None:
         self.stack.set_visible_child_name("editor")
-        self.text_view.grab_focus()
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.grab_focus()
+        elif self.text_view is not None:
+            self.text_view.grab_focus()
         self._sync_toolbar_state()
 
     def set_inspector_visible(self, visible: bool) -> None:
@@ -502,6 +530,11 @@ class WriterWindow:
 
     def _apply_page_canvas_metrics(self) -> None:
         ps = self.controller.document.page_setup
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.apply_page_layout(ps, zoom_percent=self.zoom_percent)
+            return
+        if self._page_box is None or self.text_view is None:
+            return
         w_pt, h_pt = ps.dimensions_pt()
         scale = 1.24 * (self.zoom_percent / 100.0)
         self._page_box.set_size_request(int(w_pt * scale), int(h_pt * scale))
@@ -538,12 +571,31 @@ class WriterWindow:
             self._page_footer_label.hide()
 
     def _sync_toolbar_state(self) -> None:
+        if self.webkit_canvas is not None:
+            self.toolbar.sync_active_state(
+                self.webkit_canvas.active_state,
+                can_undo=True,
+                can_redo=True,
+            )
+            return
+        if self.text_buffer is None:
+            return
         active = inspect_active_formatting(self.text_buffer)
         self.toolbar.sync_active_state(
             active,
             can_undo=self.controller.history.can_undo,
             can_redo=self.controller.history.can_redo,
         )
+
+    def _on_webkit_changed(self, _html: str, _words: int, _chars: int) -> None:
+        if self._suppress_change:
+            return
+        doc = self._sync_buffer_to_document()
+        self.controller.mark_edited(doc, record_history=False, write_recovery=True)
+        self._refresh_chrome()
+
+    def _on_webkit_state_changed(self, active_state) -> None:
+        self.toolbar.sync_active_state(active_state, can_undo=True, can_redo=True)
 
     def _refresh_chrome(self) -> None:
         self._apply_page_canvas_metrics()
@@ -600,17 +652,22 @@ class WriterWindow:
     def _render_active_document(self) -> None:
         self._cancel_debounce()
         self._suppress_change = True
-        load_rich_document_into_buffer(
-            self.controller.document,
-            self.text_buffer,
-            self.Gtk,
-            self.Pango,
-            self.GdkPixbuf,
-        )
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.load_document(self.controller.document)
+        elif self.text_buffer is not None:
+            load_rich_document_into_buffer(
+                self.controller.document,
+                self.text_buffer,
+                self.Gtk,
+                self.Pango,
+                self.GdkPixbuf,
+            )
         self._suppress_change = False
         self._refresh_chrome()
 
     def _sync_buffer_to_document(self) -> WriterDocument:
+        if self.webkit_canvas is not None:
+            return self.webkit_canvas.extract_document(self.controller.document)
         doc = extract_rich_document_from_buffer(
             self.text_buffer,
             title=self.controller.document.metadata.title,
@@ -974,18 +1031,27 @@ class WriterWindow:
     # ── Editing, Formatting, Insert & Find Actions ────────────────────────────
 
     def action_undo(self) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.undo()
+            return
         self._cancel_debounce()
         prev = self.controller.undo()
         if prev is not None:
             self._render_active_document()
 
     def action_redo(self) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.redo()
+            return
         self._cancel_debounce()
         nxt = self.controller.redo()
         if nxt is not None:
             self._render_active_document()
 
     def toggle_tag(self, tag_name: str) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.toggle_inline(tag_name)
+            return
         bounds = self.text_buffer.get_selection_bounds()
         if not bounds:
             self._sync_toolbar_state()
@@ -1001,18 +1067,30 @@ class WriterWindow:
         self._record_immediate_edit()
 
     def action_block_style(self, block_type: BlockType) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.set_block_style(block_type)
+            return
         apply_block_style(self.text_buffer, block_type, self.Gtk, self.Pango)
         self._record_immediate_edit()
 
     def action_align(self, alignment: TextAlignment) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.set_alignment(alignment)
+            return
         apply_alignment(self.text_buffer, alignment, self.Gtk, self.Pango)
         self._record_immediate_edit()
 
     def action_indent(self, delta: int) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.adjust_indent(delta)
+            return
         adjust_indent(self.text_buffer, delta, self.Gtk, self.Pango)
         self._record_immediate_edit()
 
     def action_font_size(self, size_pt: int) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.set_font_size(size_pt)
+            return
         if apply_font_size(self.text_buffer, size_pt, self.Gtk, self.Pango):
             self._record_immediate_edit()
 
@@ -1021,6 +1099,9 @@ class WriterWindow:
         hex_color = (
             f"#{int(rgba.red * 255):02x}{int(rgba.green * 255):02x}{int(rgba.blue * 255):02x}"
         )
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.set_text_color(hex_color)
+            return
         if apply_text_color(self.text_buffer, hex_color, self.Gtk, self.Pango):
             self._record_immediate_edit()
 
@@ -1043,8 +1124,12 @@ class WriterWindow:
         area.pack_start(cols_spin, False, False, 0)
         dialog.show_all()
         if dialog.run() == Gtk.ResponseType.OK:
-            insert_table(self.text_buffer, int(rows_spin.get_value()), int(cols_spin.get_value()))
-            self._record_immediate_edit()
+            rows_val, cols_val = int(rows_spin.get_value()), int(cols_spin.get_value())
+            if self.webkit_canvas is not None:
+                self.webkit_canvas.insert_table(rows_val, cols_val)
+            else:
+                insert_table(self.text_buffer, rows_val, cols_val)
+                self._record_immediate_edit()
         dialog.destroy()
 
     def action_insert_image(self) -> None:
@@ -1068,10 +1153,13 @@ class WriterWindow:
         if not filename:
             return
         try:
-            pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(filename, 480, 320, True)
-            ins = self.text_buffer.get_iter_at_mark(self.text_buffer.get_insert())
-            self.text_buffer.insert_pixbuf(ins, pixbuf)
-            self._record_immediate_edit()
+            if self.webkit_canvas is not None:
+                self.webkit_canvas.insert_image(Path(filename))
+            else:
+                pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(filename, 480, 320, True)
+                ins = self.text_buffer.get_iter_at_mark(self.text_buffer.get_insert())
+                self.text_buffer.insert_pixbuf(ins, pixbuf)
+                self._record_immediate_edit()
         except Exception as exc:
             self._show_error(
                 format_actionable_error(exc, action="insert image", path=Path(filename))
@@ -1089,9 +1177,10 @@ class WriterWindow:
 
         label_entry = Gtk.Entry()
         label_entry.set_placeholder_text("Link text")
-        bounds = self.text_buffer.get_selection_bounds()
-        if bounds:
-            label_entry.set_text(self.text_buffer.get_text(bounds[0], bounds[1], False))
+        if self.text_buffer is not None:
+            bounds = self.text_buffer.get_selection_bounds()
+            if bounds:
+                label_entry.set_text(self.text_buffer.get_text(bounds[0], bounds[1], False))
         url_entry = Gtk.Entry()
         url_entry.set_placeholder_text("https://example.org")
 
@@ -1109,10 +1198,15 @@ class WriterWindow:
         dialog.destroy()
 
         if response == Gtk.ResponseType.OK and url_val.strip():
-            if insert_hyperlink(self.text_buffer, label_val, url_val, self.Gtk, self.Pango):
+            if self.webkit_canvas is not None:
+                self.webkit_canvas.insert_link(label_val, url_val)
+            elif insert_hyperlink(self.text_buffer, label_val, url_val, self.Gtk, self.Pango):
                 self._record_immediate_edit()
 
     def action_insert_page_break(self) -> None:
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.insert_page_break()
+            return
         insert_page_break(self.text_buffer)
         self._record_immediate_edit()
 
@@ -1134,7 +1228,11 @@ class WriterWindow:
             self.toolbar.find_btn.set_active(False)
         finally:
             self.toolbar._syncing = False
-        self.text_view.grab_focus()
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.find_finish()
+            self.webkit_canvas.grab_focus()
+        elif self.text_view is not None:
+            self.text_view.grab_focus()
 
     def _on_find_key_press(self, _widget, event) -> bool:
         if event.keyval == self.Gdk.KEY_Escape:
@@ -1144,6 +1242,10 @@ class WriterWindow:
 
     def _update_find_matches(self) -> None:
         query = self.find_entry.get_text()
+        if self.webkit_canvas is not None:
+            self.webkit_canvas.find_start(query)
+            self.find_status.set_text("" if not query else "Searching")
+            return
         self._find_matches = find_matches(self.text_buffer, query)
         if not query:
             self._find_index = -1
@@ -1156,6 +1258,12 @@ class WriterWindow:
             self._select_find_match(0)
 
     def _step_find(self, delta: int) -> None:
+        if self.webkit_canvas is not None:
+            if delta >= 0:
+                self.webkit_canvas.find_next()
+            else:
+                self.webkit_canvas.find_prev()
+            return
         if not self._find_matches:
             self._update_find_matches()
             return
@@ -1186,6 +1294,8 @@ def run_writer_window(paths: list[str] | None = None, *, check_only: bool = Fals
         payload["spellcheck_available"] = st.available
         payload["spellcheck_backend"] = st.backend
         payload["advanced_editor"] = adv.display_name if adv is not None else None
+        payload["canvas_engine"] = "webkit2gtk" if is_webkit2_available() else "gtk3-textview-fallback"
+        payload["webkit2_available"] = is_webkit2_available()
         print(json.dumps(payload, indent=2))
         return 0
 

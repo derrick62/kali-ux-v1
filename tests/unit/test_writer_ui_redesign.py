@@ -22,10 +22,66 @@ from kali_ux.features.writer import (
     WriterWindow,
     build_writer_css,
     clamp_zoom,
+    document_to_editor_html,
+    editor_html_to_document,
     inspect_active_formatting,
+    is_webkit2_available,
     load_rich_document_into_buffer,
 )
 from kali_ux.features.writer.spike_view import _load_writer_gtk3
+
+
+def test_webkit_html_bridge_round_trips_tables_lists_styles_links_and_breaks():
+    doc = WriterDocument(
+        blocks=[
+            DocumentBlock(BlockType.HEADING_1, [TextRun("Project Brief")]),
+            DocumentBlock(
+                BlockType.PARAGRAPH,
+                [
+                    TextRun("Hello "),
+                    TextRun("bold", TextStyle(bold=True, color="#1a73e8", font_size=14)),
+                    TextRun(" and "),
+                    TextRun("Kali", TextStyle(link="https://www.kali.org")),
+                ],
+                alignment=TextAlignment.CENTER,
+            ),
+            DocumentBlock(BlockType.BULLET_LIST, [TextRun("Bullet one")]),
+            DocumentBlock(BlockType.NUMBERED_LIST, [TextRun("Step one")]),
+            DocumentBlock(
+                BlockType.TABLE,
+                table_rows=[
+                    ["Column 1", "Column 2"],
+                    ["Alpha", "Beta"],
+                    ["Gamma", "Delta"],
+                ],
+            ),
+            DocumentBlock(BlockType.PAGE_BREAK),
+        ]
+    )
+    html_body = document_to_editor_html(doc)
+    assert "<table><tbody>" in html_body
+    assert "<th>Column 1</th>" in html_body
+    assert "<td>Alpha</td>" in html_body
+    assert 'class="kali-ux-page-break"' in html_body
+
+    # Also verify contenteditable <div> and <font color> normalization
+    raw_from_editor = (
+        html_body
+        + '<div><font color="#cc0000">Red note</font></div>'
+        + '<p><img src="file:///tmp/demo.png" alt="Demo" /></p>'
+    )
+    parsed = editor_html_to_document(raw_from_editor, metadata=doc.metadata, page_setup=doc.page_setup)
+    assert parsed.blocks[0].block_type == BlockType.HEADING_1
+    assert parsed.blocks[1].alignment == TextAlignment.CENTER
+    assert any(b.block_type == BlockType.BULLET_LIST for b in parsed.blocks)
+    assert any(b.block_type == BlockType.NUMBERED_LIST for b in parsed.blocks)
+    tables = [b for b in parsed.blocks if b.block_type == BlockType.TABLE]
+    assert len(tables) == 1 and len(tables[0].table_rows) == 3
+    assert tables[0].table_rows[1] == ["Alpha", "Beta"]
+    assert any(b.block_type == BlockType.PAGE_BREAK for b in parsed.blocks)
+    assert any(r.style.color == "#cc0000" for b in parsed.blocks for r in b.runs)
+    assert any(b.block_type == BlockType.IMAGE and b.image_path == "/tmp/demo.png" for b in parsed.blocks)
+    assert isinstance(is_webkit2_available(), bool)
 
 
 def test_writer_css_and_zoom_clamping():

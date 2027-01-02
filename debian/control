@@ -19,6 +19,7 @@ Depends:
  ${python3:Depends},
  gir1.2-gdkpixbuf-2.0,
  gir1.2-gtk-3.0,
+ gir1.2-webkit2-4.1,
  gir1.2-wnck-3.0,
  libinput-tools,
  python3 (>= 3.10),
@@ -35,7 +36,8 @@ Recommends:
 Description: Focused desktop-experience suite for Debian/Kali X11 desktops
  Kali UX combines touchpad window switching (SwipeSwitch), Task View and
  Window Peek, Windows 11-style Snap Assist (top-center Snap Bar, edge-drop
- suggestions, and Super+Z Snap Layouts), and Kali UX Files (a tabbed
- GTK3/GIO file explorer that coexists cleanly with Thunar) inside a
- modernized GTK3 Control Center while leaving xfwm4 authoritative for
+ suggestions, and Super+Z Snap Layouts), Kali UX Files (a tabbed GTK3/GIO
+ file explorer that coexists cleanly with Thunar), and Kali UX Writer (a
+ native GTK3/WebKit2GTK document editor that coexists cleanly with LibreOffice)
+ inside a modernized GTK3 Control Center while leaving xfwm4 authoritative for
  window management.
